@@ -2,18 +2,8 @@
 set -euo pipefail
 
 USER_VENV="${LAB_SERVER_USER_VENV:-${HOME}/.venvs/jupyter-default}"
-DEFAULT_LAB_PATH="/opt/lab-server/bin:/opt/lab-server/venv/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/lib/wsl/lib"
-if [[ -n "${LAB_SERVER_PATH_PREFIX+x}" ]]; then
-  LAB_PATH_PREFIX="${LAB_SERVER_PATH_PREFIX}"
-else
-  LAB_PATH_PREFIX="${DEFAULT_LAB_PATH}"
-fi
-LAB_PATH="${USER_VENV}/bin"
-if [[ -n "${LAB_PATH_PREFIX}" ]]; then
-  LAB_PATH="${LAB_PATH}:${LAB_PATH_PREFIX}"
-fi
-
-export PATH="${LAB_PATH}:${PATH:-}"
+export LAB_SERVER_TERMINAL_PATH="${USER_VENV}/bin${LAB_SERVER_PATH_PREFIX:+:${LAB_SERVER_PATH_PREFIX}}"
+export PATH="${LAB_SERVER_TERMINAL_PATH}:${PATH:-}"
 
 REAL_SHELL="${LAB_SERVER_REAL_SHELL:-}"
 if [[ -z "${REAL_SHELL}" && -n "${USER:-}" ]]; then
@@ -42,19 +32,7 @@ if [[ -f "${HOME}/.zshrc" ]]; then
   source "${HOME}/.zshrc"
 fi
 
-_lab_user_venv="${LAB_SERVER_USER_VENV:-${HOME}/.venvs/jupyter-default}"
-if [[ -n "${LAB_SERVER_PATH_PREFIX+x}" ]]; then
-  _lab_path_prefix="${LAB_SERVER_PATH_PREFIX}"
-else
-  _lab_path_prefix="/opt/lab-server/bin:/opt/lab-server/venv/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/lib/wsl/lib"
-fi
-if [[ -n "${_lab_path_prefix}" ]]; then
-  export PATH="${_lab_user_venv}/bin:${_lab_path_prefix}:${PATH:-}"
-else
-  export PATH="${_lab_user_venv}/bin:${PATH:-}"
-fi
-unset _lab_user_venv
-unset _lab_path_prefix
+export PATH="${LAB_SERVER_TERMINAL_PATH}:${PATH:-}"
 EOF
     export ZDOTDIR="${LAB_ZDOTDIR}"
     exec "${REAL_SHELL}" -i "$@"
@@ -67,19 +45,7 @@ if [[ -f "${HOME}/.bashrc" ]]; then
   source "${HOME}/.bashrc"
 fi
 
-_lab_user_venv="${LAB_SERVER_USER_VENV:-${HOME}/.venvs/jupyter-default}"
-if [[ -n "${LAB_SERVER_PATH_PREFIX+x}" ]]; then
-  _lab_path_prefix="${LAB_SERVER_PATH_PREFIX}"
-else
-  _lab_path_prefix="/opt/lab-server/bin:/opt/lab-server/venv/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/lib/wsl/lib"
-fi
-if [[ -n "${_lab_path_prefix}" ]]; then
-  export PATH="${_lab_user_venv}/bin:${_lab_path_prefix}:${PATH:-}"
-else
-  export PATH="${_lab_user_venv}/bin:${PATH:-}"
-fi
-unset _lab_user_venv
-unset _lab_path_prefix
+export PATH="${LAB_SERVER_TERMINAL_PATH}:${PATH:-}"
 EOF
     exec "${REAL_SHELL}" --rcfile "${LAB_BASHRC}" -i "$@"
     ;;

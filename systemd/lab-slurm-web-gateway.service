@@ -1,0 +1,21 @@
+[Unit]
+Description=Slurm-web gateway for Nginx
+Requires=lab-slurm-web-agent.service
+After=lab-slurm-web-agent.service
+JoinsNamespaceOf=lab-slurm-web-agent.service
+
+[Service]
+User=slurm-web
+Environment=LC_ALL=C.UTF-8
+Group=www-data
+PrivateNetwork=yes
+RuntimeDirectory=lab-slurm-web
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/uwsgi --plugin python3 --master --enable-threads --die-on-term --need-app --http-socket /run/lab-slurm-web/gateway.sock --chmod-socket=660 --wsgi-file /usr/share/slurm-web/wsgi/gateway/slurm-web-gateway.py
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

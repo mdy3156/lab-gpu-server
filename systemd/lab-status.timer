@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the lab GPU status page
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

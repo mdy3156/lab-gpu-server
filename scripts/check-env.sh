@@ -41,11 +41,16 @@ run command -v nvidia-smi
 run nvidia-smi
 
 section "Slurm commands"
-run command -v sinfo
-run command -v squeue
-run command -v srun
-run command -v sbatch
-run command -v scontrol
+for cmd in sbatch srun squeue sinfo sacct scancel sstat scontrol sacctmgr; do
+  run command -v "$cmd"
+done
+run sinfo --version
+run dpkg-query -W slurm-wlm slurmdbd slurmrestd mariadb-server postfix bsd-mailx
+run command -v mail
+run stat -fc %T /sys/fs/cgroup
+run lscpu
+run free -m
+run slurmd -C
 
 section "Slurm status"
 run sinfo

@@ -1,234 +1,131 @@
-# Ubuntu 単一ノード GPU サーバー向け Slurm セットアップ
+# 単一ノード Slurm 導入・移行手順
 
-この手順は、NVIDIA GPU を載せた Ubuntu サーバー 1 台に Slurm を追加するためのものです。
-JupyterHub は既存の `setup.sh` で構築し、Slurm 本体の導入は明示的に
-`scripts/install-slurm-single-node.sh` で行います。
+対象は Ubuntu の単一ノードです。リポジトリのルートから `bash scripts/check-env.sh` を実行し、Slurm の版、`slurmd -C` の物理コア・スレッド構成と RealMemory、NVIDIA ドライバーと GPU 枚数を確認します。既存運用中は `scontrol show node` と `scontrol show config` の資源・パス・プラグイン設定も保存してください。
 
-目標はまず小さく、`--gres=gpu:1` で GPU を 1 枚だけ割り当て、cgroup で
-CPU、メモリ、device の制限を効かせることです。A100 専用にはせず、
-GPU 枚数は `nvidia-smi -L` から検出します。
+## 1. 新規導入と既存移行の切り分け
 
-## Slurm の役割
+- 新規導入: 事前バックアップは不要。`slurm/accounting.sql` による DB 初期化、`slurm/lab-bootstrap.sacctmgr`、`slurm/lab-policy.sacctmgr` を順に適用する。
+- 既存移行: 事前バックアップを取得したうえで、既存のクラスタ名・アカウント・ノード名・各種パスを保持し、必要な変更のみ設定候補へ統合する。`lab-bootstrap.sacctmgr` は新規専用であり、`lab-policy.sacctmgr` もクラスタ全体に影響して他の QoS を奪うためそのまま適用しない。
 
-この構成では、Slurm は JupyterHub ユーザーと共有 GPU サーバーの間に入る
-リソース管理役です。JupyterHub は各ユーザーの JupyterLab を Slurm job として
-起動し、Slurm が CPU、メモリ、GPU の空き状況を見て job を開始します。
+既存の Slurm に初めて会計を追加する場合は、既存クラスタ名・state・ユーザーを保存したうえで、新規 DB の初期化と利用者登録の手順を使います。登録ファイル中のクラスタ名は既存環境に合わせてください。
 
-主な構成要素は次です。
+## 2. 事前確認とバックアップ（既存環境のみ）
 
-- MUNGE: Slurm daemon と Slurm command の認証に使う仕組みです。
-- `slurmctld`: Slurm controller です。単一ノード構成では同じサーバー上で動きます。
-- `slurmd`: job を実際に起動、監視する worker daemon です。
-- GRES: Slurm の Generic Resource です。GPU を `Name=gpu` として登録し、
-  `--gres=gpu:1` で要求できるようにします。
-- cgroup: Linux のリソース制限機構です。Slurm から CPU core、RAM、device
-  visibility を制限します。GPU の見え方を制限するには `ConstrainDevices=yes`
-  が重要です。
-
-## パッケージ導入
-
-リポジトリの checkout 上で実行します。このスクリプトは `/etc/slurm/*.conf` を
-変更しません。
+会計未導入なら `sacctmgr`、`slurmdbd` と DB ダンプの操作は省きます。既存 DB を使う場合はデータベース名を実環境に合わせます。既存環境ではサービス停止前に `StateSaveLocation`、サービス状態、会計設定を root 専用の一時ディレクトリへ退避する。`sacctmgr` は `cluster`、`assoc`、`qos` を別コマンドで取得する。
 
 ```bash
-sudo bash scripts/install-slurm-single-node.sh
+set -eo pipefail
+BACKUP_DIR=$(sudo mktemp -d /root/lab-backup.XXXXXX)
+STATE_DIR=$(scontrol show config | awk '$1=="StateSaveLocation" {print $3}')
+test -n "$STATE_DIR"
+systemctl show -p Id,LoadState,ActiveState,SubState,UnitFileState \
+  mariadb munge slurmdbd slurmctld slurmd | sudo tee "$BACKUP_DIR/services.txt" >/dev/null
+sudo sacctmgr -P show cluster | sudo tee "$BACKUP_DIR/cluster.txt" >/dev/null
+sudo sacctmgr -P show assoc   | sudo tee "$BACKUP_DIR/assoc.txt" >/dev/null
+sudo sacctmgr -P show qos     | sudo tee "$BACKUP_DIR/qos.txt" >/dev/null
 ```
 
-このスクリプトが行うこと:
-
-- root 実行を確認
-- `apt update`
-- `munge`, `slurm-wlm` のインストール
-- `munge` の enable/start
-- 既存 `/etc/slurm/*.conf` があれば警告
-- `nvidia-smi`, `nvidia-smi -L` の表示
-- `hostname -s`, `lscpu`, `free -m` の表示
-- 最後に設定生成コマンドを案内
-
-## Slurm 設定生成
-
-ハードウェア表示を確認してから、単一ノード用の設定を生成します。
+Slurm サービスを停止するのは、投入入口を閉鎖して既存キューの drain が完了した後に限る。DB ダンプ前に MariaDB を停止してはならない。MariaDB は稼働させたまま Slurm デーモンを止め、ダンプと設定・状態ディレクトリを退避する。
 
 ```bash
-sudo bash scripts/generate-slurm-config-single-node.sh
+sudo systemctl stop slurmctld slurmd slurmdbd
+sudo mariadb-dump --single-transaction --result-file="$BACKUP_DIR/slurm_acct_db.sql" slurm_acct_db
+sudo cp -a /etc/slurm "$BACKUP_DIR/etc-slurm"
+sudo cp -a "$STATE_DIR" "$BACKUP_DIR/state"
 ```
 
-生成対象:
+## 3. パッケージ導入と設定候補の生成・配備
 
-- `/etc/slurm/slurm.conf`
-- `/etc/slurm/gres.conf`
-- `/etc/slurm/cgroup.conf`
-
-既存ファイルがある場合は、上書き前にタイムスタンプ付き backup を作ります。
-
-```text
-/etc/slurm/slurm.conf.bak-YYYYmmdd-HHMMSS
-```
-
-自動検出する値:
-
-- `NodeName`: `hostname -s`
-- CPU 数: `nproc --all`
-- メモリ MB: `/proc/meminfo` の `MemTotal` の 95%
-- GPU 枚数: `nvidia-smi -L`
-
-生成される partition 名は `gpu` です。
-
-```text
-PartitionName=gpu Nodes=<hostname> Default=YES MaxTime=INFINITE State=UP
-```
-
-node 行には検出した CPU、メモリ、GPU 枚数が入ります。
-
-```text
-NodeName=<hostname> CPUs=<detected> RealMemory=<detected> Gres=gpu:<detected_gpu_count> State=UNKNOWN
-```
-
-`gres.conf` は GPU ごとに明示的な行を生成します。GPU 3 枚なら次の形です。
-
-```text
-NodeName=<hostname> Name=gpu File=/dev/nvidia0
-NodeName=<hostname> Name=gpu File=/dev/nvidia1
-NodeName=<hostname> Name=gpu File=/dev/nvidia2
-```
-
-cgroup 設定では次を有効にします。
-
-```text
-ConstrainCores=yes
-ConstrainRAMSpace=yes
-ConstrainDevices=yes
-```
-
-設定生成後、スクリプトは次を実行します。
+Slurm に登録する利用者の Linux アカウントは事前に作成しておく。パッケージ追加は以下を実行する（通知用 MTA やリレー設定は `docs/ssh-mail.md` を参照）。
 
 ```bash
-systemctl restart munge slurmctld slurmd
-sinfo
-scontrol show node
+sudo scripts/install-slurm-single-node.sh
 ```
 
-## 動作確認
-
-基本確認:
+Hub 設定と同じ TOML を明示し、存在しない root 専用パスへ設定候補を生成する。初回セットアップ前に限り、作業チェックアウトの `config/lab-server.toml` を指定してよい。既存移行では生成後、既存のクラスタ名・アカウント・ノード名・パス等を保持しつつ必要部分を `/root/slurm-candidate` へ統合する。
 
 ```bash
-sinfo
-sinfo -o "%P %G %c %m %D %N"
-scontrol show node
+sudo LAB_SERVER_CONFIG=/opt/lab-server/config/lab-server.toml \
+  python3 scripts/generate-slurm-config-single-node.py /root/slurm-candidate
+sudo scripts/deploy-slurm-config.sh diff /root/slurm-candidate
 ```
 
-GPU isolation の smoke test:
+既存の Include・ポリシー・認証設定を確認し、必要箇所を候補へ反映して差分を再確認します。適用は合意したメンテナンス時間内に行います。
 
 ```bash
-bash scripts/check-slurm-gpu-isolation.sh
+sudo scripts/deploy-slurm-config.sh apply /root/slurm-candidate
 ```
 
-この中で実行する主なコマンドは次です。
+`slurmdbd.conf` の差分は機密配慮のため概要のみ表示されるので、詳細は root でローカル確認する。`apply` が行うのは設定ファイルの配置のみである。表示されたバックアップの絶対パスを `SLURM_BACKUP` に控え、設定ファイルを戻す場合は `sudo scripts/deploy-slurm-config.sh rollback "$SLURM_BACKUP"` を実行する。
+
+## 4. ディレクトリ初期化・DB 準備・サービス起動
+
+状態・スプール・ログ用ディレクトリを作成し、先に `mariadb` と `munge` を有効化・起動する。
 
 ```bash
-srun --gres=gpu:1 --cpus-per-task=4 --mem=8G --pty bash -lc 'hostname; echo $CUDA_VISIBLE_DEVICES; nvidia-smi'
+sudo install -d -o slurm -g slurm /var/lib/slurm/slurmctld /var/log/slurm
+sudo install -d -o root -g root /var/lib/slurm/slurmd
+sudo systemctl enable --now mariadb munge
 ```
 
-job の中で確認する点:
-
-- `CUDA_VISIBLE_DEVICES` が 1 つの device だけを示していること
-- cgroup device isolation が効いている場合、job 内の `nvidia-smi` で GPU が
-  1 枚だけ見えること
-
-もし job 内から全 GPU が見える場合、GRES の割り当ては動いていても cgroup の
-device 制限が効いていない可能性があります。
-
-## JupyterHub 側の設定
-
-Slurm 側で `gpu` partition と `gpu:1` GRES が動くことを確認したら、
-`config/lab-server.toml` の GPU profile を合わせます。
-
-```toml
-[[profiles]]
-display_name = "GPU: 1 GPU, 4 cores, 8 GB memory"
-key = "gpu-1-4c-8g"
-partition = "gpu"
-cpus = "4"
-memory = "8G"
-gres = "gpu:1"
-options = []
-```
-
-変更後は `/opt/lab-server` に同期し、JupyterHub を再起動します。
+新規導入では `slurm/accounting.sql` で DB を初期化し、ローカルの MariaDB に対して `slurm` ユーザーで接続できることを確認する。`innodb_buffer_pool_size` と `innodb_lock_wait_timeout` は一律に決めず、`slurmdbd` ログ・Slurm 公式推奨・ホストの RAM 予算を見ながら判断する。その後 `slurmdbd` を起動する。
 
 ```bash
-sudo bash setup.sh
-sudo systemctl restart jupyterhub
+sudo mariadb < slurm/accounting.sql
+sudo -u slurm mariadb slurm_acct_db -e 'select 1'
+sudo systemctl enable --now slurmdbd
 ```
 
-Slurm の package install は `setup.sh` に混ぜないでください。Slurm を明示的な手順に
-分けておくことで、既存の Slurm 設定を誤って壊しにくくなります。
-
-## よくあるエラー
-
-### `sinfo` で node が `down`, `drain`, `INVAL` になる
-
-daemon log を確認します。
+新規環境ではブートストラップ（クラスタ・`background` QoS・`lab` アカウント作成）と、反復可能なポリシー定義を順に投入する。`lab-policy.sacctmgr` は `normal`（Priority=100, `Preempt+=background`）と `background`（Priority=0, `Flags=NoReserve`, `PreemptMode=REQUEUE`）を設定し、`lab` アカウントに `DefaultQOS=normal` と `QOS=normal,background` を紐づける。
 
 ```bash
-sudo journalctl -u slurmctld -u slurmd --no-pager -n 200
-sudo systemctl status slurmctld slurmd --no-pager
+sudo sacctmgr -i < slurm/lab-bootstrap.sacctmgr
+sudo sacctmgr -i < slurm/lab-policy.sacctmgr
 ```
 
-生成時点で `RealMemory` は `MemTotal` の 95% にしています。それでも
-`RealMemory` が実際より大きいと node が invalid になることがあります。その場合は
-`/etc/slurm/slurm.conf` の `RealMemory` をさらに少し小さくしてから再起動します。
+対象の Linux ユーザーが既に存在することを `id "$student"` で確認してから Slurm へ登録し、その後 `slurmctld` と `slurmd` を起動する。
 
 ```bash
-sudo systemctl restart slurmctld slurmd
+student="alice"
+id "$student"
+sudo sacctmgr add user "$student" Cluster=lab-gpu-server Account=lab DefaultAccount=lab
+sudo systemctl enable --now slurmctld slurmd
+sinfo -Nel
+sudo slurmd -G
+bash scripts/check-slurm.sh
 ```
 
-### `Invalid generic resource`
+## 5. 資源配分・FairShare・稼働確認
 
-次を確認してください。
+- `reserved_cores=0` は OS 専用コアを 0 とする設定であり、36 コアすべてがジョブへ割り当てられる。OS・SSH・管理サービス用の RAM 予約値は `reserved_memory_mib=8192`。残りで最大プロファイル（既定 96 GiB）を収容できなければ生成を中止する。予約を増やすときは `cpus_per_gpu`・`memory_gib_per_gpu` を併せて見直す。
+- `PriorityFlags=MAX_TRES` と重み（CPU=1、メモリ 0.375/GiB、GPU=12）により、ジョブ内で最大の重み付き資源使用時間が FairShare に反映される。
+- 起動後は `sinfo`、`squeue`、`sacct`（ジョブ履歴）、`sstat`（実行中ステップ統計）、`sshare`（FairShare）を確認し、`sshd` 経由ログインで未割当 GPU が隔離されていることも確認する。
 
-- `/etc/slurm/slurm.conf` に `GresTypes=gpu` がある
-- node 行に `Gres=gpu:<count>` がある
-- `/etc/slurm/gres.conf` に `Name=gpu` がある
+## 6. プリエンプション受入試験
 
-修正後に再起動します。
+本試験はメンテナンス状態のノードのみで行い、通常の研究ジョブは `scancel` しない。短時間のテスト用 `background` ジョブ（3 GPU）を投入し、`RUNNING` 状態になったことを確認してから `normal` ジョブ（1 GPU）を投入する。
 
 ```bash
-sudo systemctl restart slurmctld slurmd
+BG_JOB_ID=$(sbatch --parsable --qos=background --requeue --gres=gpu:3 -c1 --mem=256M -t 5 --wrap='sleep 120')
+squeue -j "$BG_JOB_ID"    # RUNNING を確認してから次へ
+NORMAL_JOB_ID=$(sbatch --parsable --qos=normal --gres=gpu:1 -c1 --mem=256M -t 2 --wrap='sleep 20')
+squeue -j "$BG_JOB_ID,$NORMAL_JOB_ID"
+scontrol show job "$BG_JOB_ID"
+sacct --duplicates -j "$BG_JOB_ID,$NORMAL_JOB_ID" -o JobID,User,QOS,State,Start,End
 ```
 
-### `CUDA_VISIBLE_DEVICES` は設定されるが `nvidia-smi` で全 GPU が見える
+- 監視: `sacct --duplicates` と `scontrol show job "$BG_JOB_ID"` の `Restarts` を確認する。
+- 期待値: `REQUEUE` により `background` ジョブは同一ジョブ ID のまま再キューされて `Restarts` が増加し、`normal` ジョブ完了後にバッチスクリプトの先頭から再実行される。途中からの再開にはプログラムによるチェックポイント保存・復元が必要。
+- 片付け: テスト投入したジョブのみ終了・整理し、メンテナンス状態を解除する。
 
-cgroup 設定を確認します。
+## 7. 切り戻しの方針
 
-```bash
-grep -E 'TaskPlugin|ProctrackType' /etc/slurm/slurm.conf
-cat /etc/slurm/cgroup.conf
-sudo journalctl -u slurmd --no-pager -n 200
-```
+設定ファイルのロールバック、MariaDB の復元、`StateSaveLocation` の復元は分離して扱う。設定だけ戻す場面で DB や state を古いバックアップで上書きすると、移行後に記録された新しい会計履歴やジョブ状態を潰すため、DB と state の復元は対象デーモン停止と記録の扱いを確認したうえで個別に判断する。
 
-`TaskPlugin=task/cgroup`, `ConstrainDevices=yes` があり、cgroup plugin の load error が
-出ていないことを確認してください。
+## 参考資料
 
-### MUNGE authentication error が出る
-
-MUNGE の状態と key を確認します。
-
-```bash
-sudo systemctl status munge --no-pager
-sudo journalctl -u munge --no-pager -n 100
-sudo ls -l /etc/munge/munge.key
-```
-
-Ubuntu package では通常 key が作成されますが、サーバー image によっては権限修復が
-必要なことがあります。
-
-### Slurm command が見つからない
-
-`slurm-wlm` を明示的に入れてください。
-
-```bash
-sudo apt update
-sudo apt install -y munge slurm-wlm
-```
+- Slurm Accounting: https://slurm.schedmd.com/accounting.html
+- Slurm Preemption: https://slurm.schedmd.com/preempt.html
+- Multifactor Priority Plugin: https://slurm.schedmd.com/priority_multifactor.html
+- sacctmgr: https://slurm.schedmd.com/sacctmgr.html
+- slurm.conf: https://slurm.schedmd.com/slurm.conf.html

@@ -1,0 +1,18 @@
+[Unit]
+Description=Slurm-web read-only agent
+Requires=lab-slurmrestd.service
+After=lab-slurmrestd.service
+
+[Service]
+User=slurm-web
+Environment=LC_ALL=C.UTF-8
+Group=slurm-web
+PrivateNetwork=yes
+ExecStart=/usr/bin/uwsgi --plugin python3 --master --enable-threads --die-on-term --need-app --http-socket 127.0.0.1:5012 --wsgi-file /usr/share/slurm-web/wsgi/agent/slurm-web-agent.py
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[ui]
+host=https://__LAB_SERVER_NAME__:8443
+
+[agents]
+url=http://127.0.0.1:5012
+
+# Nginx authenticates the initial request and the token issuance endpoint.
+[authentication]
+enabled=no

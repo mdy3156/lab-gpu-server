@@ -1,0 +1,17 @@
+[Unit]
+Description=Collect Slurm allocations and hardware usage
+
+[Service]
+Type=oneshot
+User=lab-status
+Group=www-data
+RuntimeDirectory=lab-status
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/bin/bash /opt/lab-server/scripts/render-status.sh
+UMask=0027
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+TimeoutStartSec=45s

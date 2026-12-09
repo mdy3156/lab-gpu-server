@@ -15,11 +15,12 @@ hub_connect_url = ""
 
 authenticator_class = "jupyterhub.auth.PAMAuthenticator"
 allow_all = true
-admin_users = ["YOUR_ADMIN_USER"]
+admin_users = []
 
 default_url = "/lab"
 start_timeout = 600
 http_timeout = 120
+idle_timeout_seconds = 0
 
 [runtime]
 # PATH entries prepended inside Slurm-backed JupyterLab servers and terminals.
@@ -52,31 +53,11 @@ ntasks = "1"
 export = "{{keepvars}}"
 get_user_env = true
 
-# Do not set a Slurm runtime limit here. If the cluster has DefaultTime or
-# MaxTime configured, those Slurm-side limits may still apply.
-
-[[profiles]]
-display_name = "CPU: 4 cores, 8 GB memory"
-key = "cpu-4c-8g"
-# Leave this empty to use Slurm's default partition. If your cluster requires a
-# partition, replace it with a real value from `sinfo`, for example "cpu".
+# Per physical GPU, matched against the Slurm node before deployment.
+cpus_per_gpu = 12
+memory_gib_per_gpu = 32
+reserved_cores = 0
+reserved_memory_mib = 8192
 partition = ""
-cpus = "4"
-memory = "8G"
-gres = ""
-# Add site-specific Slurm options here, for example:
-# options = ["--account=<account>", "--qos=<qos>"]
-options = []
-
-[[profiles]]
-display_name = "GPU: 1 GPU, 4 cores, 8 GB memory"
-key = "gpu-1-4c-8g"
-# Leave this empty to use Slurm's default partition. If your cluster has a GPU
-# partition, replace it with a real value from `sinfo`, for example "gpu".
-partition = ""
-cpus = "4"
-memory = "8G"
-# Change this if the cluster uses a different GRES name, for example
-# "gpu:a100:1", "gpu:rtx6000:1", or another site-specific value.
-gres = "gpu:1"
-options = []
+account = ""
+gres_type = ""

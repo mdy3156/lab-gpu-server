@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LAB_SERVER_HOME="/opt/lab-server"
+LAB_SERVER_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 LAB_SERVER_PYTHON="${LAB_SERVER_HOME}/venv/bin/python"
 USER_VENV="${LAB_SERVER_USER_VENV:-${HOME}/.venvs/jupyter-default}"
 USER_VENV_PYTHON="${LAB_SERVER_USER_VENV_PYTHON:-/usr/bin/python3}"
@@ -10,7 +10,7 @@ KERNEL_DISPLAY_NAME="${LAB_SERVER_USER_KERNEL_DISPLAY_NAME:-Python 3 (user venv)
 
 if [[ ! -x "${LAB_SERVER_PYTHON}" ]]; then
   echo "WARN: ${LAB_SERVER_PYTHON} is not executable; skipping user venv bootstrap" >&2
-  exit 0
+  exit 1
 fi
 
 if [[ ! -x "${USER_VENV}/bin/python" ]]; then
@@ -46,7 +46,10 @@ mkdir -p "${KERNEL_DIR}"
 
 "${LAB_SERVER_PYTHON}" - "${KERNEL_DIR}/kernel.json" "${USER_VENV}/bin/python" "${KERNEL_DISPLAY_NAME}" <<'PY'
 import json
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 kernel_json, python_bin, display_name = sys.argv[1:4]
 spec = {
@@ -60,9 +63,16 @@ spec = {
     },
 }
 
-with open(kernel_json, "w", encoding="utf-8") as f:
+path = Path(kernel_json)
+if path.exists():
+    current = json.loads(path.read_text(encoding="utf-8"))
+    if current == spec or not current.get("metadata", {}).get("lab_server_managed"):
+        sys.exit(0)
+
+with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
     json.dump(spec, f, indent=2)
     f.write("\n")
+os.replace(f.name, path)
 PY
 
 if ! "${USER_VENV}/bin/python" - <<'PY' >/dev/null 2>&1

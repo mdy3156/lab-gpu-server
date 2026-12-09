@@ -1,265 +1,169 @@
 import os
 import shlex
 import tomllib
+from pathlib import Path
 
 from batchspawner import SlurmSpawner
-from wrapspawner import ProfilesSpawner
-
+from batchspawner.api import BatchSpawnerAPIHandler
+from jupyterhub.apihandlers import default_handlers
+from tornado.web import HTTPError
 
 c = get_config()  # noqa: F821
+BASE_DIR = Path("/opt/lab-server")
+CONFIG_PATH = Path(os.environ.get("LAB_SERVER_CONFIG", BASE_DIR / "config/lab-server.toml"))
+with CONFIG_PATH.open("rb") as config_file:
+    settings = tomllib.load(config_file)
 
-BASE_DIR = "/opt/lab-server"
-STATE_DIR = os.path.join(BASE_DIR, "state")
-CONFIG_PATH = os.environ.get(
-    "LAB_SERVER_CONFIG",
-    os.path.join(BASE_DIR, "config", "lab-server.toml"),
+hub = settings["jupyterhub"]
+runtime = settings["runtime"]
+slurm = settings["slurm"]
+if "profiles" in settings:
+    raise ValueError(f"Migrate [[profiles]] in {CONFIG_PATH} to the per-GPU [slurm] settings before starting the Hub.")
+
+
+def integer(section, key, minimum):
+    value = section[key]
+    if type(value) is not int or value < minimum:
+        raise ValueError(f"{CONFIG_PATH}: {key} must be an integer >= {minimum}")
+    return value
+
+
+# The single-user process only registers its listening port. Limit the fields
+# accepted by the upstream BatchSpawner 1.3 callback before it sets attributes.
+class PortRegistration(BatchSpawnerAPIHandler):
+    def get_json_body(self):
+        if not self.get_auth_token():
+            raise HTTPError(403, "A single-user server token is required")
+        data = super().get_json_body()
+        if not isinstance(data, dict) or data.keys() != {"port"}:
+            raise HTTPError(400, "Expected a port registration")
+        port = data["port"]
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise HTTPError(400, "Invalid single-user port")
+        return data
+
+
+for index, (pattern, handler, *_) in enumerate(default_handlers):
+    if pattern == "/api/batchspawner":
+        default_handlers[index] = (pattern, PortRegistration)
+        break
+else:
+    raise RuntimeError("BatchSpawner port callback was not registered")
+
+
+for key in ("bind_url", "hub_bind_url", "hub_connect_url"):
+    value = os.environ.get(f"LAB_SERVER_JUPYTERHUB_{key.upper()}", hub.get(key))
+    if value:
+        setattr(c.JupyterHub, key, value)
+
+c.JupyterHub.cookie_secret_file = str(BASE_DIR / "state/jupyterhub_cookie_secret")
+c.JupyterHub.db_url = f"sqlite:///{BASE_DIR}/state/jupyterhub.sqlite"
+c.JupyterHub.authenticator_class = hub["authenticator_class"]
+c.Authenticator.allow_all = hub["allow_all"]
+c.Authenticator.admin_users = set(hub["admin_users"])
+
+c.JupyterHub.spawner_class = SlurmSpawner
+c.Spawner.default_url = hub["default_url"]
+c.Spawner.start_timeout = hub["start_timeout"]
+c.Spawner.http_timeout = hub["http_timeout"]
+c.Spawner.cmd = [str(BASE_DIR / "venv/bin/jupyterhub-singleuser")]
+c.SlurmSpawner.batchspawner_singleuser_cmd = str(BASE_DIR / "venv/bin/batchspawner-singleuser")
+
+idle_timeout = integer(hub, "idle_timeout_seconds", 0)
+if idle_timeout:
+    # Preserve executing kernels and open terminals even after the browser disconnects.
+    c.Spawner.args = [
+        f"--ServerApp.shutdown_no_activity_timeout={idle_timeout}",
+        f"--MappingKernelManager.cull_idle_timeout={idle_timeout}",
+        "--MappingKernelManager.cull_busy=False",
+        "--MappingKernelManager.cull_connected=False",
+        "--TerminalManager.cull_inactive_timeout=0",
+    ]
+
+cpus_per_gpu = integer(slurm, "cpus_per_gpu", 1)
+memory_gib_per_gpu = integer(slurm, "memory_gib_per_gpu", 1)
+gpu_gres = "gpu:" + (slurm["gres_type"] + ":" if slurm.get("gres_type") else "")
+profile_sizes = {f"gpu-{n}": n for n in (1, 2, 3)}
+choices = "".join(
+    f'<option value="{key}">GPU × {n} ({cpus_per_gpu * n} CPU, {memory_gib_per_gpu * n} GiB)</option>'
+    for key, n in profile_sizes.items()
+)
+c.Spawner.options_form = (
+    '<label for="profile">Slurm job profile</label>'
+    f'<select class="form-control" id="profile" name="profile" required>{choices}</select>'
 )
 
 
-def load_lab_config(path):
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+def options_from_form(form):
+    values = form.get("profile", [])
+    if len(values) != 1:
+        raise ValueError("Choose one GPU profile")
+    return {"profile": values[0]}
 
 
-def env_or_config(env_name, config_section, key, default=""):
-    value = os.environ.get(env_name)
-    if value is not None:
-        return value
-    return config_section.get(key, default)
+def apply_profile(spawner, options):
+    key = options.get("profile", "gpu-1")
+    if options.keys() - {"profile"} or not isinstance(key, str) or key not in profile_sizes:
+        raise ValueError("Choose an available GPU profile")
+    size = profile_sizes[key]
+    spawner.req_gres = f"{gpu_gres}{size}"
+    spawner.req_memory = f"{memory_gib_per_gpu * size}G"
+    spawner.req_nprocs = str(cpus_per_gpu * size)
 
 
-def option_lines(value):
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    return "\n#SBATCH ".join(str(item) for item in value if str(item))
+c.Spawner.options_from_form = options_from_form
+c.Spawner.apply_user_options = apply_profile
+c.SlurmSpawner.req_partition = slurm.get("partition", "")
+c.SlurmSpawner.req_account = slurm.get("account", "")
 
-
-def as_str(value, default=""):
-    if value is None:
-        return default
-    return str(value)
-
-
-def shell_literal(value):
-    return shlex.quote(str(value))
-
-
-def toml_bool(value, default=False):
-    if value is None:
-        return default
-    return bool(value)
-
-
-LAB_CONFIG = load_lab_config(CONFIG_PATH)
-JUPYTERHUB_CONFIG = LAB_CONFIG.get("jupyterhub", {})
-RUNTIME_CONFIG = LAB_CONFIG.get("runtime", {})
-SLURM_CONFIG = LAB_CONFIG.get("slurm", {})
-
-# JupyterHub's configurable-http-proxy listens on localhost port 8000.
-# In production, expose Nginx on HTTPS/443 and proxy to this local HTTP
-# endpoint. This keeps JupyterHub itself off the network even inside the
-# university VPN.
-#
-# Use an explicit host instead of http://:8000. Some Node/proxy combinations can
-# log or interpret the empty host form incorrectly, for example as
-# "http://8000:". For production, keep the default localhost binding and put
-# Nginx in front of it.
-c.JupyterHub.bind_url = env_or_config(
-    "LAB_SERVER_JUPYTERHUB_BIND_URL",
-    JUPYTERHUB_CONFIG,
-    "bind_url",
-    "http://127.0.0.1:8000",
-)
-
-# Internal Hub API endpoint. Users must not open this URL in a browser.
-# On a single-node Slurm setup, localhost is fine. On a multi-node Slurm
-# cluster, single-user servers run on compute nodes, so set these environment
-# variables to a private login-node address reachable from compute nodes:
-#   LAB_SERVER_JUPYTERHUB_HUB_BIND_URL=http://<login-node-private-ip>:8081
-#   LAB_SERVER_JUPYTERHUB_HUB_CONNECT_URL=http://<login-node-private-ip>:8081
-c.JupyterHub.hub_bind_url = env_or_config(
-    "LAB_SERVER_JUPYTERHUB_HUB_BIND_URL",
-    JUPYTERHUB_CONFIG,
-    "hub_bind_url",
-    "http://127.0.0.1:8081",
-)
-hub_connect_url = env_or_config(
-    "LAB_SERVER_JUPYTERHUB_HUB_CONNECT_URL",
-    JUPYTERHUB_CONFIG,
-    "hub_connect_url",
-)
-if hub_connect_url:
-    c.JupyterHub.hub_connect_url = hub_connect_url
-
-# Keep runtime state inside the repository directory, but outside Git control.
-c.JupyterHub.cookie_secret_file = os.path.join(STATE_DIR, "jupyterhub_cookie_secret")
-c.JupyterHub.db_url = f"sqlite:///{os.path.join(STATE_DIR, 'jupyterhub.sqlite')}"
-
-# PAM uses existing Linux users and passwords.
-c.JupyterHub.authenticator_class = JUPYTERHUB_CONFIG.get(
-    "authenticator_class",
-    "jupyterhub.auth.PAMAuthenticator",
-)
-c.Authenticator.allow_all = toml_bool(JUPYTERHUB_CONFIG.get("allow_all"), True)
-
-# Replace the placeholder in lab-server.toml with real Linux usernames before
-# production use.
-c.Authenticator.admin_users = set(JUPYTERHUB_CONFIG.get("admin_users", []))
-
-# Open JupyterLab instead of the classic notebook UI.
-c.Spawner.default_url = JUPYTERHUB_CONFIG.get("default_url", "/lab")
-
-# Make the venv the canonical Python/Jupyter runtime for user servers too.
-# This avoids falling back to any OS-global jupyterhub-singleuser command.
-c.Spawner.cmd = [os.path.join(BASE_DIR, "venv", "bin", "jupyterhub-singleuser")]
-c.SlurmSpawner.batchspawner_singleuser_cmd = os.path.join(
-    BASE_DIR,
-    "venv",
-    "bin",
-    "batchspawner-singleuser",
-)
-
-# Slurm jobs may spend time waiting in the queue before the single-user server
-# is reachable, so the default JupyterHub timeout is often too short.
-c.Spawner.start_timeout = int(JUPYTERHUB_CONFIG.get("start_timeout", 600))
-c.Spawner.http_timeout = int(JUPYTERHUB_CONFIG.get("http_timeout", 120))
-
-# ProfilesSpawner presents resource choices in the JupyterHub UI.
-c.JupyterHub.spawner_class = ProfilesSpawner
-
-PATH_PREFIX = ":".join(RUNTIME_CONFIG.get("path_entries", []))
-USER_VENV = RUNTIME_CONFIG.get("user_venv", "{{homedir}}/.venvs/jupyter-default")
-USER_VENV_PYTHON = RUNTIME_CONFIG.get("user_venv_python", "/usr/bin/python3")
-KERNEL_NAME = RUNTIME_CONFIG.get("kernel_name", "python3")
-KERNEL_DISPLAY_NAME = RUNTIME_CONFIG.get("kernel_display_name", "Python 3 (user venv)")
-TERMINAL_SHELL = RUNTIME_CONFIG.get(
-    "terminal_shell_wrapper",
-    "/opt/lab-server/bin/jupyter-terminal-shell",
-)
-ENSURE_USER_VENV = toml_bool(RUNTIME_CONFIG.get("ensure_user_venv"), True)
-
-USER_VENV_SNIPPET = ""
-if ENSURE_USER_VENV:
-    USER_VENV_SNIPPET = f"""
-# Create a per-user default venv and Jupyter kernel if it does not exist.
-# JupyterHub itself still runs from /opt/lab-server/venv, but JupyterLab
-# terminals and the default user kernel use {USER_VENV}.
-if [[ -z "${{LAB_SERVER_USER_VENV:-}}" ]]; then
-  export LAB_SERVER_USER_VENV={shell_literal(USER_VENV)}
-else
-  export LAB_SERVER_USER_VENV
-fi
-export LAB_SERVER_USER_VENV_PYTHON={shell_literal(USER_VENV_PYTHON)}
-export LAB_SERVER_USER_KERNEL_NAME={shell_literal(KERNEL_NAME)}
-export LAB_SERVER_USER_KERNEL_DISPLAY_NAME={shell_literal(KERNEL_DISPLAY_NAME)}
-if /opt/lab-server/bin/ensure-user-venv; then
-  export PATH="${{LAB_SERVER_USER_VENV}}/bin:${{PATH}}"
-else
-  echo "WARN: failed to prepare ${{LAB_SERVER_USER_VENV}}; continuing with managed venv" >&2
-fi
-"""
-
-TERMINAL_SHELL_SNIPPET = ""
-if TERMINAL_SHELL:
-    TERMINAL_SHELL_SNIPPET = f"""
-# JupyterLab terminals may start zsh/bash, whose rc files can reset PATH after
-# the server process has started. Use a terminal shell wrapper that sources the
-# user's normal rc file and then restores the lab-server/user-venv PATH.
-export LAB_SERVER_REAL_SHELL="${{SHELL:-$(getent passwd "${{USER}}" | cut -d: -f7)}}"
-export SHELL={shell_literal(TERMINAL_SHELL)}
-"""
-
-GET_USER_ENV_LINE = (
-    "#SBATCH --get-user-env=L"
-    if toml_bool(SLURM_CONFIG.get("get_user_env"), True)
-    else ""
-)
-
-SLURM_BATCH_SCRIPT = """#!/bin/bash
-#SBATCH --job-name=__SLURM_JOB_NAME__
-#SBATCH --output=__SLURM_LOG_PATH__
-#SBATCH --chdir=__SLURM_WORKING_DIRECTORY__
-#SBATCH --nodes=__SLURM_NODES__
-#SBATCH --ntasks=__SLURM_NTASKS__
-#SBATCH --export=__SLURM_EXPORT__
-__SLURM_GET_USER_ENV__
-{% if partition %}#SBATCH --partition={{partition}}
-{% endif %}{% if nprocs %}#SBATCH --cpus-per-task={{nprocs}}
-{% endif %}{% if memory %}#SBATCH --mem={{memory}}
-{% endif %}{% if gres %}#SBATCH --gres={{gres}}
-{% endif %}{% if options %}#SBATCH {{options}}
-{% endif %}
-
-set -euo pipefail
-
-# Slurm jobs often start with a smaller PATH than an interactive login shell.
-# Keep common system, CUDA, and WSL NVIDIA utility locations visible in
-# JupyterLab terminals without depending on the user's dotfiles.
-export LAB_SERVER_PATH_PREFIX=__PATH_PREFIX__
-if [[ -n "${LAB_SERVER_PATH_PREFIX}" ]]; then
-  export PATH="${LAB_SERVER_PATH_PREFIX}:${PATH:-}"
-fi
-
-__USER_VENV_SNIPPET__
-__TERMINAL_SHELL_SNIPPET__
-
-{{prologue}}
-{% if srun %}{{srun}} {% endif %}{{cmd}}
-{{epilogue}}
-"""
-
-SLURM_BATCH_SCRIPT = (
-    SLURM_BATCH_SCRIPT.replace(
-        "__SLURM_JOB_NAME__",
-        as_str(SLURM_CONFIG.get("job_name", "jupyterhub-singleuser")),
+# Keep site settings in TOML. BatchSpawner renders the remaining Jinja variables
+# (homedir, keepvars, resource requests, cmd) for each Linux user at submission.
+directives = [
+    f"#SBATCH --{name}={slurm[key]}"
+    for name, key in (
+        ("job-name", "job_name"), ("output", "log_path"), ("chdir", "working_directory"),
+        ("nodes", "nodes"), ("ntasks", "ntasks"), ("export", "export"),
     )
-    .replace(
-        "__SLURM_LOG_PATH__",
-        as_str(SLURM_CONFIG.get("log_path", "{{homedir}}/.jupyterhub-slurm-%j.log")),
-    )
-    .replace(
-        "__SLURM_WORKING_DIRECTORY__",
-        as_str(SLURM_CONFIG.get("working_directory", "{{homedir}}")),
-    )
-    .replace("__SLURM_NODES__", as_str(SLURM_CONFIG.get("nodes", "1")))
-    .replace("__SLURM_NTASKS__", as_str(SLURM_CONFIG.get("ntasks", "1")))
-    .replace("__SLURM_EXPORT__", as_str(SLURM_CONFIG.get("export", "{{keepvars}}")))
-    .replace("__SLURM_GET_USER_ENV__", GET_USER_ENV_LINE)
-    .replace("__PATH_PREFIX__", shell_literal(PATH_PREFIX))
-    .replace("__USER_VENV_SNIPPET__", USER_VENV_SNIPPET.strip())
-    .replace("__TERMINAL_SHELL_SNIPPET__", TERMINAL_SHELL_SNIPPET.strip())
-)
+]
+if slurm["get_user_env"]:
+    directives.append("#SBATCH --get-user-env=L")
 
-c.ProfilesSpawner.profiles = []
-profiles = LAB_CONFIG.get("profiles", [])
-if not profiles:
-    raise RuntimeError(f"No [[profiles]] are configured in {CONFIG_PATH}")
+job_environment = {
+    "LAB_SERVER_PATH_PREFIX": ":".join(runtime["path_entries"]),
+    "LAB_SERVER_USER_VENV": runtime["user_venv"],
+    "LAB_SERVER_USER_VENV_PYTHON": runtime["user_venv_python"],
+    "LAB_SERVER_USER_KERNEL_NAME": runtime["kernel_name"],
+    "LAB_SERVER_USER_KERNEL_DISPLAY_NAME": runtime["kernel_display_name"],
+}
+exports = [f"export {key}={shlex.quote(value)}" for key, value in job_environment.items()]
+exports.append('export PATH="${LAB_SERVER_PATH_PREFIX}:${PATH}"')
+if runtime["ensure_user_venv"]:
+    exports.extend([
+        'if /opt/lab-server/bin/ensure-user-venv; then',
+        '  export PATH="${LAB_SERVER_USER_VENV}/bin:${PATH}"',
+        'else',
+        '  echo "Failed to prepare user venv; using managed Jupyter runtime" >&2',
+        'fi',
+    ])
+if runtime["terminal_shell_wrapper"]:
+    exports.extend([
+        'export LAB_SERVER_REAL_SHELL="${SHELL:-$(getent passwd "${USER}" | cut -d: -f7)}"',
+        f'export SHELL={shlex.quote(runtime["terminal_shell_wrapper"])}',
+    ])
 
-for profile in profiles:
-    for required_key in ("display_name", "key"):
-        if required_key not in profile:
-            raise RuntimeError(
-                f"Profile in {CONFIG_PATH} is missing required key: {required_key}"
-            )
-
-    spawner_options = {
-        "req_partition": as_str(profile.get("partition", "")),
-        "req_nprocs": as_str(profile.get("cpus", "")),
-        "req_memory": as_str(profile.get("memory", "")),
-        "req_gres": as_str(profile.get("gres", "")),
-        "req_options": option_lines(profile.get("options", [])),
-        "batch_script": SLURM_BATCH_SCRIPT,
-    }
-    if "srun" in profile:
-        spawner_options["req_srun"] = as_str(profile.get("srun", ""))
-
-    c.ProfilesSpawner.profiles.append(
-        (
-            profile["display_name"],
-            profile["key"],
-            SlurmSpawner,
-            spawner_options,
-        )
-    )
+c.SlurmSpawner.batch_script = "\n".join([
+    "#!/bin/bash",
+    *directives,
+    "#SBATCH --qos=normal",
+    "#SBATCH --cpus-per-task={{nprocs}}",
+    "#SBATCH --gres={{gres}}",
+    "#SBATCH --mem={{memory}}",
+    "{% if partition %}#SBATCH --partition={{partition}}\n{% endif %}"
+    "{% if account %}#SBATCH --account={{account}}\n{% endif %}",
+    "set -euo pipefail",
+    *exports,
+    "{{prologue}}",
+    "srun --cpus-per-task={{nprocs}} --export=ALL {{cmd}}",
+    "{{epilogue}}",
+    "",
+])

@@ -1,0 +1,3 @@
+modify qos where name=background set Priority=0 Flags+=NoReserve PreemptMode=REQUEUE
+modify qos where name=normal set Priority=100 Preempt+=background
+modify account where name=lab Cluster=lab-gpu-server set QOS=normal,background DefaultQOS=normal

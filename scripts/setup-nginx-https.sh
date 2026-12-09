@@ -21,14 +21,27 @@ if [[ ! -f "${NGINX_TEMPLATE}" ]]; then
   exit 1
 fi
 
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != "--apply") ]]; then
+  echo "Usage: setup-nginx-https.sh [--apply]" >&2
+  exit 2
+fi
+if [[ ! $LAB_SERVER_NAME =~ ^[a-zA-Z0-9._-]+$ ||
+      ! $LAB_SERVER_TLS_CERT =~ ^/[a-zA-Z0-9._/-]+$ ||
+      ! $LAB_SERVER_TLS_KEY =~ ^/[a-zA-Z0-9._/-]+$ ||
+      $LAB_SERVER_TLS_CERT == "$LAB_SERVER_TLS_KEY" ]]; then
+  echo "Invalid server name or TLS certificate/key paths." >&2
+  exit 1
+fi
+exec 9>/run/lab-nginx.lock
+flock -x 9
+
 echo "==> Installing Nginx"
 apt update
 apt install -y nginx openssl
 
-if [[ "${LAB_SERVER_CREATE_SELF_SIGNED}" == "1" ]]; then
+if [[ ${LAB_SERVER_CREATE_SELF_SIGNED} == 1 && ! -e $LAB_SERVER_TLS_CERT && ! -e $LAB_SERVER_TLS_KEY ]]; then
   echo "==> Creating self-signed TLS certificate for ${LAB_SERVER_NAME}"
-  install -d -m 0755 "$(dirname "${LAB_SERVER_TLS_CERT}")"
-  install -d -m 0700 "$(dirname "${LAB_SERVER_TLS_KEY}")"
+  mkdir -p "$(dirname "${LAB_SERVER_TLS_CERT}")" "$(dirname "${LAB_SERVER_TLS_KEY}")"
   openssl req -x509 -nodes -newkey rsa:4096 -days 365 \
     -subj "/CN=${LAB_SERVER_NAME}" \
     -keyout "${LAB_SERVER_TLS_KEY}" \
@@ -54,29 +67,56 @@ EOF
   exit 1
 fi
 
-echo "==> Installing Nginx config: ${NGINX_CONFIG}"
-install -d -m 0755 "$(dirname "${NGINX_CONFIG}")"
+config_dir=$(dirname "$NGINX_CONFIG")
+mkdir -p "$config_dir" /etc/nginx/lab-server.d
+if [[ -L $NGINX_CONFIG ]]; then
+  echo "Review the symlinked vhost manually: $NGINX_CONFIG" >&2
+  exit 1
+fi
+candidate=$(mktemp "$config_dir/.lab-nginx.XXXXXXXX")
+trap 'rm -f -- "$candidate"' EXIT
 sed \
   -e "s#__LAB_SERVER_NAME__#${LAB_SERVER_NAME}#g" \
   -e "s#__LAB_SERVER_TLS_CERT__#${LAB_SERVER_TLS_CERT}#g" \
   -e "s#__LAB_SERVER_TLS_KEY__#${LAB_SERVER_TLS_KEY}#g" \
-  "${NGINX_TEMPLATE}" > "${NGINX_CONFIG}"
+  "$NGINX_TEMPLATE" > "$candidate"
 
-echo "==> Testing and reloading Nginx"
-nginx -t
+backup=
+changed=0
+if ! cmp -s "$candidate" "$NGINX_CONFIG"; then
+  if [[ -f $NGINX_CONFIG ]]; then
+    diff -u "$NGINX_CONFIG" "$candidate" || [[ $? == 1 ]]
+    if [[ ${1:-} != --apply ]]; then
+      echo "Preserve site-specific settings by merging this diff, or rerun with --apply to replace the vhost." >&2
+      exit 1
+    fi
+    backup=$(mktemp "$config_dir/lab-server-jupyterhub.bak.XXXXXXXX")
+    cp -p "$NGINX_CONFIG" "$backup"
+    echo "Saved previous vhost to $backup"
+  fi
+  chmod 0644 "$candidate"
+  mv -T "$candidate" "$NGINX_CONFIG"
+  changed=1
+fi
+
+activate() {
+  nginx -t || return 1
+  if systemctl is-active --quiet nginx; then
+    systemctl reload nginx
+  else
+    systemctl start nginx
+  fi
+}
+if ! activate; then
+  if [[ $changed == 1 ]]; then
+    if [[ -n $backup ]]; then
+      cp -p "$backup" "$NGINX_CONFIG"
+    else
+      rm -f -- "$NGINX_CONFIG"
+    fi
+  fi
+  echo "Nginx validation or activation failed. Restored previous vhost configuration." >&2
+  exit 1
+fi
 systemctl enable nginx
-systemctl reload nginx || systemctl restart nginx
-
-cat <<EOF
-
-Nginx HTTPS reverse proxy is configured.
-
-JupyterHub should run locally on:
-  http://127.0.0.1:8000
-
-Users should access:
-  https://${LAB_SERVER_NAME}/
-
-If you used a self-signed certificate, browsers will warn until the certificate
-is trusted by clients.
-EOF
+echo "JupyterHub is served through Nginx at https://${LAB_SERVER_NAME}/"

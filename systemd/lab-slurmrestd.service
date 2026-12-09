@@ -1,0 +1,18 @@
+[Unit]
+Description=Slurm REST socket for the Slurm-web reader
+After=munge.service slurmdbd.service slurmctld.service
+
+[Service]
+User=slurm-web
+Group=slurm-web
+RuntimeDirectory=lab-slurmrestd
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/sbin/slurmrestd -a rest_auth/local -d v0.0.40 unix:/run/lab-slurmrestd/rest.sock
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,30 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Smoke-test that Slurm can allocate exactly one GPU through GRES/cgroup. The
-# important checks are CUDA_VISIBLE_DEVICES and the number of GPUs visible in
-# nvidia-smi inside the srun shell.
-
-echo "==> Slurm partitions/nodes"
-sinfo
-
-echo
-echo "==> Slurm node detail"
-scontrol show node
-
-cat <<'EOF'
-
-==> GPU isolation smoke test
-This runs one interactive Slurm step with:
-  --gres=gpu:1 --cpus-per-task=4 --mem=8G
-
-Inside the job, confirm:
-  - CUDA_VISIBLE_DEVICES contains a single device index, often 0
-  - nvidia-smi shows only one GPU when Slurm cgroup device isolation is active
-
-If all GPUs are still visible, check /etc/slurm/cgroup.conf, TaskPlugin in
-/etc/slurm/slurm.conf, and restart slurmctld/slurmd.
-
-EOF
-
-srun --gres=gpu:1 --cpus-per-task=4 --mem=8G --pty bash -lc 'hostname; echo $CUDA_VISIBLE_DEVICES; nvidia-smi'
+# Run in a restricted student's SSH session on the single compute node.
+probe='
+import glob, os, re, sys
+paths = [p for p in glob.glob("/dev/nvidia*") if re.fullmatch(r"/dev/nvidia[0-9]+", p)]
+if not paths:
+    sys.exit("No NVIDIA device nodes found")
+visible = []
+for path in paths:
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except PermissionError:
+        continue
+    os.close(fd)
+    visible.append(path)
+print("Accessible GPUs:", visible)
+if len(visible) != int(sys.argv[1]):
+    sys.exit("GPU access differs from allocation")
+'
+python3 -c "$probe" 0
+srun --immediate=30 --time=00:01:00 -N1 -n1 -c1 --mem=256M python3 -c "$probe" 0
+srun --immediate=30 --time=00:01:00 -N1 -n1 -c1 --mem=256M --gres=gpu:1 python3 -c "$probe" 1

@@ -1,0 +1,3 @@
+add cluster lab-gpu-server
+add qos background
+add account lab Cluster=lab-gpu-server Organization=lab Description=lab
