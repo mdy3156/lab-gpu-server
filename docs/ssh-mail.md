@@ -1,5 +1,7 @@
 # SSH ログインの資源制限と Slurm のメール通知
 
+`./setup.sh` で対象学生の Linux ユーザー名を指定すると UID 単位の制限を設定でき、大学確認済みの Postfix SMTP リレー設定も選択できます。手動手順は本文を参照してください。
+
 SSH の資源制限と大学へのメール配送は対象サーバーで検証してください。Slurm の 4 種類の通知は、隔離環境のローカルメールボックスで受信を確認しています。
 
 ## 1. 対象環境と前提
@@ -257,3 +259,5 @@ sudo systemctl restart postfix
 - `pam_systemd`: https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html
 - Slurm `sbatch`: https://slurm.schedmd.com/sbatch.html
 - Postfix `SASL_README`: https://www.postfix.org/SASL_README.html
+
+自動導入の回の `access/` にある `user-UID.conf` は上書き前のスライス設定で、上書き前がなければ新規作成分のみを取り外して `daemon-reload` と再ログインを行ってください。`access/postfix` は既存時、`access/pre-relay` はパッケージ準備後でリレー設定を書き換える前の退避であり、実メールはユーザーが設定したアドレスでローカルと大学メールの受信を現地確認してください。

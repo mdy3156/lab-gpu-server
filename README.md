@@ -15,32 +15,74 @@
 
 ## 新規導入・既存更新・ロールバック
 
-`setup.sh` は `/opt/lab-server` へ資材を同期し、既存の `lab-server.toml`・`env`・`venv`・`state` を保持したまま終了します（自動再起動は行いません）。PAM 認証と利用者設定（`allow_all` / `admin_users`）および systemd 環境変数 `LAB_SERVER_CONFIG` も維持されます。カスタマイズ済みの旧 `[[profiles]]` が残っている場合は、明示的に移行するまで起動を拒否します。
+### 前提と事前準備
 
-`wrapspawner` から `SlurmSpawner` への切り替えを伴うため、既存環境の更新時は旧 Hub セッションをすべて停止し、Hub 停止中に `/opt/lab-server` 全体（`venv`・`state`・`env`・SQLite・secret・旧コード）を root 専用権限でバックアップして復元可能な状態にしてから実行してください。
+- **環境**: Ubuntu 24.04 (amd64) / systemd、`git` と `sudo` が使える管理者
+- **作業前の案内**: 利用者と保守時間を定め、ジョブ投入を止めたうえで、旧 Jupyter セッションを各自終了してもらってください。
 
-新規導入時は checkout で `sudo bash setup.sh` を実行します。下記の設定と Slurm の会計・ユーザー登録を済ませ、SSH から `sbatch` が通った段階で `sudo systemctl start jupyterhub` を実行します。
+### 実行コマンド
 
-既存環境では旧セッションが終了してから、更新前の状態を保存します。保存先は今回作成したディレクトリを記録してください。
+新規導入、または旧版からの移行時は最初だけ、稼働ディレクトリとは別の作業コピーを作って実行します。
 
 ```bash
-sudo systemctl stop jupyterhub
-backup=$(sudo mktemp -d /root/lab-hub.XXXXXXXX)
-sudo tar -C /opt -cpf "$backup/lab-server.tar" lab-server &&
-  sudo tar -tf "$backup/lab-server.tar" >/dev/null &&
-  sudo bash setup.sh
+git clone https://github.com/mdy3156/lab-gpu-server.git ~/lab-gpu-server-admin &&
+  cd ~/lab-gpu-server-admin &&
+  ./setup.sh
 ```
 
-本番で読み込む TOML を移行してから Hub を起動します。Hub が SQLite スキーマの更新を要求した場合は、停止・バックアップ済みであることを確認し、サービスと同じ `LAB_SERVER_CONFIG` で `/opt/lab-server/venv/bin/jupyterhub upgrade-db -f /opt/lab-server/config/jupyterhub_config.py` を管理者として実行します。切り戻す場合はセッションを停止し、上で取得したバックアップを使います。
+現行版を導入済みなら、同じ作業コピーで次の 1 行を実行します。最新の `main` へ fast-forward し、自動で `sudo` を付けて進みます。
 
 ```bash
-sudo systemctl stop jupyterhub
-sudo tar -tf "$backup/lab-server.tar" >/dev/null &&
-  sudo mv /opt/lab-server "$backup/after-update" &&
-  sudo tar -C /opt -xpf "$backup/lab-server.tar" &&
-  sudo systemctl daemon-reload &&
+./setup.sh
+```
+
+チェックアウト済みの現在のコードをそのまま使う場合は `./setup.sh --local` を指定します（パッケージ取得用のネットワーク接続は別途必要です）。
+
+### 対話セットアップの流れ
+
+`./setup.sh` は対話型で進みます。
+
+- **設定の確認・編集**: 新旧の設定候補を見て必要に応じて編集し、カスタム値との競合がないか確認してください。
+- **Slurm の構成**: このサーバーで Slurm をセットアップするか選びます。
+  - 単一ノードのローカル Slurm・会計を使う場合は、実機値・利用者名・変更差分を確認し、キューが空の状態で適用します。
+  - 外部管理の Slurm を使う場合は、既存の `sinfo` と `normal` QoS が動作していることが前提です。
+- **Web ダッシュボード（任意）**: 必要に応じて Nginx + Slurm-web を選択し、ホスト名、TLS 証明書/鍵、実際の大学 VPN CIDR、閲覧用 Basic 認証を入力します。
+- **SSH / SMTP / 個人設定**: 既設の SSH や外部 SMTP がある場合は質問でスキップできます。設定する場合、SSH は学生の Linux ユーザー名を指定し、UID ごとに制限し、SMTP は大学確認済みのリレーのみを使用します。個人の `~/.slurm/defaults` はそのまま残ります。
+- **Hub の更新**: 更新が必要な場合、停止 → `/opt/lab-server` 全体のバックアップ → DB 更新 → サービス起動 → HTTP 確認の順に進みます。
+
+### 失敗時の挙動と再実行
+
+- Hub 更新段階で失敗した場合は、その段階の変更を戻します。
+- Web などの後続段階でエラーになった場合は、正常に動いている Hub は維持されるため、同じコマンドを再実行してください。
+
+### バックアップと手動復元
+
+バックアップは `/var/backups/lab-server/` 配下に実行回ごとのディレクトリで保存されます。既存 Hub を更新した回には `lab-server.tar` があり、外部 TOML を使用している場合は `external.toml` も保存されます。
+
+適用後に手動で戻す場合は、利用を停止してから次の手順を実行します。
+
+```bash
+(
+  set -e
+  read -r -p "復元対象のバックアップディレクトリ（絶対パス）: " BACKUP_DIR
+  sudo tar -tf "$BACKUP_DIR/lab-server.tar" >/dev/null
+  sudo test ! -e "$BACKUP_DIR/after-update"
+  sudo systemctl stop jupyterhub
+  sudo mv -T /opt/lab-server "$BACKUP_DIR/after-update"
+  sudo tar -C /opt -xpf "$BACKUP_DIR/lab-server.tar"
+  if sudo test -f "$BACKUP_DIR/external.toml"; then
+    config=$(sudo cat "$BACKUP_DIR/external.path")
+    sudo cp -p -- "$BACKUP_DIR/external.toml" "$config"
+  fi
+  sudo systemctl daemon-reload
   sudo systemctl start jupyterhub
+)
 ```
+
+### 復元対象と未検証項目
+
+- 上記の手動復元は Hub（`/opt/lab-server` および外部 TOML）を対象とします。Slurm、会計、Web パッケージは個別手順となるため、[docs/slurm-single-node.md](docs/slurm-single-node.md) と [docs/dashboard.md](docs/dashboard.md) を参照してください。
+- 現地環境では SSH・SMTP・GPU・VPN について未検証です。
 
 ## 設定移行とアイドル停止
 
@@ -64,14 +106,7 @@ idle_timeout_seconds = 0
 
 ## ネットワークと HTTPS（Nginx）
 
-大学 VPN 経由でのアクセスを前提とし、Nginx が `localhost:8000`（JupyterHub 公開口、内部 Hub API は `8081`）へ転送します。Nginx 証明書と環境変数を指定して下記を実行してください。既存 Nginx 設定と差分がある場合は `--apply` が必要ですが、意図しない上書きを避けるため手動マージを優先してください。
-
-```bash
-sudo LAB_SERVER_NAME=gpu.example.ac.jp \
-     LAB_SERVER_TLS_CERT=/etc/ssl/certs/lab.crt \
-     LAB_SERVER_TLS_KEY=/etc/ssl/private/lab.key \
-     bash /opt/lab-server/scripts/setup-nginx-https.sh
-```
+通常は `./setup.sh` で Web を選択し、VPN 内から JupyterHub に HTTPS の 443 番ポートで接続します。Slurm-web は `/status/` から 8443 番ポートで開きます。カスタム vhost の手順は [ダッシュボードの手順](docs/dashboard.md) を参照してください。
 
 ホストのファイアウォールと大学側の経路で HTTPS・SSH の接続元を制限します。Hub 内部 API、single-user サーバーの動的ポート、Slurm と DB のサービスは利用者端末へ公開しません。
 
@@ -84,6 +119,7 @@ sudo LAB_SERVER_NAME=gpu.example.ac.jp \
   - 設定候補の適用・再適用・ロールバックと、適用途中のエラー発生時に元の内容が復元されること
   - 同じ background ジョブ ID での自動再開と、ローカルメールボックスへの BEGIN・END・FAIL・REQUEUE 通知
 - **開発環境での検証**
+  - 使い捨ての Ubuntu 24.04 コンテナで Hub と proxy の実プロセス、SQLite、設定更新と失敗時復元を照合しました。この Hub 試験では systemd のサービス制御と Slurm 照会を代替しており、インストーラーの Web 用試験と Slurm 用試験は別々に実施、実 GPU と大学のネットワークは未検証です。
   - Python 3.12 / JupyterHub 6.2 / BatchSpawner 1.3 での Hub 初期化・ジョブ生成テスト
   - `requirements` 導入済み venv と `aha` を入れた環境での `python -m unittest discover -s tests -v`
 - **現場未検証・本番環境で確認すべき項目**:

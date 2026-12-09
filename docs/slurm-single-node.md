@@ -1,5 +1,7 @@
 # 単一ノード Slurm 導入・移行手順
 
+Ubuntu 単一ノードでは `./setup.sh` で Slurm 管理を選ぶと、配置・会計・登録をまとめて実施できます。本文は個別設定や復元時の参照用です。
+
 対象は Ubuntu の単一ノードです。リポジトリのルートから `bash scripts/check-env.sh` を実行し、Slurm の版、`slurmd -C` の物理コア・スレッド構成と RealMemory、NVIDIA ドライバーと GPU 枚数を確認します。既存運用中は `scontrol show node` と `scontrol show config` の資源・パス・プラグイン設定も保存してください。
 
 ## 1. 新規導入と既存移行の切り分け
@@ -119,6 +121,8 @@ sacct --duplicates -j "$BG_JOB_ID,$NORMAL_JOB_ID" -o JobID,User,QOS,State,Start,
 - 片付け: テスト投入したジョブのみ終了・整理し、メンテナンス状態を解除する。
 
 ## 7. 切り戻しの方針
+
+各回のバックアップ配下にある `slurm-deployment.log`（変更時）の `Configuration backup:` のパスを `scripts/deploy-slurm-config.sh rollback` に渡すと設定 4 つのみを復元でき、元のサービスと state は `slurm-services.txt` や `slurm-state/` 等で確認します。必要時に採取される DB ダンプ `slurm-accounting.sql` の対象は既存 DB で、復元すると履歴が失われ得るため、会計を止めて差分と採取後の履歴を確認してください。
 
 設定ファイルのロールバック、MariaDB の復元、`StateSaveLocation` の復元は分離して扱う。設定だけ戻す場面で DB や state を古いバックアップで上書きすると、移行後に記録された新しい会計履歴やジョブ状態を潰すため、DB と state の復元は対象デーモン停止と記録の扱いを確認したうえで個別に判断する。
 

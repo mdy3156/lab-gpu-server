@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Exercise the installer with a real Hub, proxy and SQLite in a disposable container.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+docker run --rm -i -v "$PWD:/src:ro" ubuntu:24.04 bash -se <<'CONTAINER'
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y --no-install-recommends python3 ca-certificates >/dev/null
+mkdir -p /root/mock /run/systemd/system /etc/systemd/system
+export PATH=/root/mock:$PATH
+cat > /root/mock/systemctl <<'MOCK'
+#!/bin/bash
+set -eu
+case $1 in
+  show) readlink -f /etc/systemd/system/jupyterhub.service | sed -n '\|/opt/|p' ;;
+  is-active) test -f /run/fixture-hub ;;
+  is-enabled) test -f /run/fixture-enabled ;;
+  daemon-reload) : ;;
+  enable|start)
+    if [[ $1 == enable ]]; then touch /run/fixture-enabled; fi
+    [[ ! -f /run/fixture-hub ]] || exit 0
+    cd /opt/lab-server
+    ./venv/bin/jupyterhub -f config/jupyterhub_config.py </dev/null >> /root/hub.log 2>&1 9>&- &
+    echo $! > /run/fixture-hub ;;
+  stop)
+    if [[ -e /run/fixture-hub ]]; then
+      pid=$(cat /run/fixture-hub)
+      kill "$pid" || :
+      for _ in {1..40}; do [[ -s /proc/$pid/status ]] && ! grep -q '^State:.*Z' "/proc/$pid/status" || break; sleep 0.2; done
+      rm /run/fixture-hub
+    fi ;;
+  *) exit 1 ;;
+esac
+MOCK
+cat > /root/mock/systemd-run <<'MOCK'
+#!/bin/sh
+printf '/opt/lab-server/config/lab-server.toml\n\n'
+MOCK
+printf '#!/bin/sh\ncat /root/jobs\n' > /root/mock/squeue
+printf '#!/bin/sh\necho normal\n' > /root/mock/sacctmgr
+printf '#!/bin/sh\nexit 0\n' > /root/mock/sinfo
+chmod 755 /root/mock/*
+touch /root/jobs
+cd /src
+setup() { printf 'n\nn\nn\ny\nn\nn\nn\n' | ./setup.sh --local; }
+setup > /root/install.log 2>&1 || { cat /root/install.log /root/hub.log; exit 1; }
+db=/opt/lab-server/state/jupyterhub.sqlite
+test -s "$db"
+pid=$(cat /run/fixture-hub)
+secret=$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)
+setup > /root/repeat.log
+grep -q 'Hub 更新=0' /root/repeat.log
+test "$pid" = "$(cat /run/fixture-hub)"
+# An update with an active session must leave the live process alone.
+echo '# local setting' >> /opt/lab-server/config/lab-server.toml
+echo '123 tester RUNNING' >/root/jobs
+if setup >/root/busy.log 2>&1; then exit 1; fi
+grep -q '123 tester RUNNING' /root/busy.log
+test "$pid" = "$(cat /run/fixture-hub)"
+: >/root/jobs
+# Fail a package operation after the snapshot and verify that recovery restarts the old Hub.
+echo '# previous dependency set' >> /opt/lab-server/requirements.txt
+printf '#!/bin/sh\nexit 17\n' >/root/mock/apt-get
+chmod 755 /root/mock/apt-get
+if setup >/root/rollback.log 2>&1; then exit 1; fi
+test "$pid" != "$(cat /run/fixture-hub)"
+test "$secret" = "$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)"
+test -s "$db"
+grep -qxF '# local setting' /opt/lab-server/config/lab-server.toml
+curl --noproxy '*' -fsS --retry 10 --retry-connrefused http://127.0.0.1:8000/hub/health
+echo 'Hub install, repeat, busy session guard and rollback passed.'
+CONTAINER
