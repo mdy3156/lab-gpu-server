@@ -47,6 +47,7 @@ git clone https://github.com/mdy3156/lab-gpu-server.git ~/lab-gpu-server-admin &
   - 単一ノードのローカル Slurm・会計を使う場合は、実機値・利用者名・変更差分を確認し、キューが空の状態で適用します。
   - 外部管理の Slurm を使う場合は、既存の `sinfo` と `normal` QoS が動作していることが前提です。
 - **Web ダッシュボード（任意）**: 必要に応じて Nginx + Slurm-web を選択し、ホスト名、TLS 証明書/鍵、実際の大学 VPN CIDR、閲覧用 Basic 認証を入力します。
+  - 初回は、大学 VPN からサーバーに届く通信の送信元 CIDR を空白区切りで入力します。範囲が不明なら Enter で Web の適用を見送り、SSH・メールの設定へ進めます。大学の VPN 担当者に範囲を確認したら、`./setup.sh` を再実行して Web を選んでください。
 - **SSH / SMTP / 個人設定**: 既設の SSH や外部 SMTP がある場合は質問でスキップできます。設定する場合、SSH は学生の Linux ユーザー名を指定し、UID ごとに制限し、SMTP は大学確認済みのリレーのみを使用します。個人の `~/.slurm/defaults` はそのまま残ります。
 - **Hub の更新**: 更新が必要な場合、停止 → `/opt/lab-server` 全体のバックアップ → DB 更新 → サービス起動 → HTTP 確認の順に進みます。
 

@@ -56,8 +56,18 @@ sed -e s/__LAB_SERVER_NAME__/localhost/g -e s@__LAB_SERVER_TLS_CERT__@/etc/ssl/c
     >/etc/nginx/conf.d/lab-server-jupyterhub.conf
 mkdir -p /etc/nginx/lab-server.d
 sed 's|^location \^~ /status/|location = /status/|' /src/nginx/status.conf >/etc/nginx/lab-server.d/status.conf
-printf '%s\n' '' '' '' 127.0.0.1/32 viewer fixturepass fixturepass |
+hub=/etc/nginx/conf.d/lab-server-jupyterhub.conf
+sha256sum "$hub" > /root/before-defer
+printf '%s\n' '' '' '' '' | "${setup[@]}" > /root/deferred
+grep -Fq 'Web 設定を見送りました' /root/deferred
+sha256sum -c /root/before-defer
+test ! -e /etc/nginx/lab-status-vpn-allow.conf
+test ! -e /etc/nginx/conf.d/lab-slurm-web.conf
+test ! -e /etc/lab-server/web.conf
+test -z "$(ls -A /mock/services)"
+printf '%s\n' '' '' '' invalid 0.0.0.0/0 127.0.0.1/32 viewer fixturepass fixturepass |
     "${setup[@]}"
+test "$(cat /etc/nginx/lab-status-vpn-allow.conf)" = 'allow 127.0.0.1/32;'
 sha256sum -c /root/existing-tls
 for path in /status/ /status/index.html; do
     test "$(curl -sS --cacert /etc/ssl/certs/lab.crt -o /dev/null -w '%{redirect_url}' "https://localhost$path")" = https://localhost:8443/
@@ -71,7 +81,6 @@ grep -Fq 'proxy_pass http://127.0.0.1:9001;' /etc/nginx/conf.d/lab-server-jupyte
 "${setup[@]}" </dev/null
 echo '# site customization' >> /etc/nginx/conf.d/lab-server-jupyterhub.conf
 "${setup[@]}" </dev/null
-hub=/etc/nginx/conf.d/lab-server-jupyterhub.conf
 grep -Fxq '# site customization' "$hub"
 cp "$hub" /root/custom-vhost
 sed -i '/include \/etc\/nginx\/lab-server.d/d' "$hub"

@@ -75,15 +75,33 @@ sed -e "s|__LAB_SERVER_NAME__|$LAB_SERVER_NAME|g" -e "s|__LAB_SERVER_TLS_CERT__|
     -e "s|__LAB_SERVER_TLS_KEY__|$LAB_SERVER_TLS_KEY|g" -e "s|proxy_pass http://127.0.0.1:8000;|proxy_pass $upstream;|" "$root/nginx/jupyterhub.conf" > "$work/hub.conf"
 
 if [[ ! -e $acl ]]; then
-  ask "大学 VPN の接続元 CIDR（複数なら空白で区切る）" ""
-  python3 - "$REPLY" > "$work/vpn.conf" <<'PY'
+  echo "大学 VPN 経由で接続したときに Nginx から見える送信元ネットワークを指定してください。"
+  while true; do
+    ask "大学 VPN の接続元 CIDR（複数は空白区切り、未確認なら Enter で Web 設定を後回し）" ""
+    if [[ -z ${REPLY//[[:space:]]/} ]]; then
+      echo "今回は Web 設定を見送りました。VPN の範囲を確認後、./setup.sh で Web の設定を選んでください。"
+      exit 0
+    fi
+    if python3 - "$REPLY" > "$work/vpn.conf" <<'PY'
 import ipaddress, sys
-networks = [ipaddress.ip_network(a) for a in sys.argv[1].split()]
-if not networks or any(n.prefixlen == 0 for n in networks):
-    sys.exit("Specify the actual VPN subnet(s).")
+try:
+    networks = [ipaddress.ip_network(a) for a in sys.argv[1].split()]
+except ValueError:
+    print("ネットワークアドレスとプレフィックス長を確認してください。", file=sys.stderr)
+    sys.exit(2)
+if any(n.prefixlen == 0 for n in networks):
+    print("全接続元を許可する /0 は指定できません。大学 VPN の範囲を入力してください。", file=sys.stderr)
+    sys.exit(2)
 for network in networks:
     print(f"allow {network};")
 PY
+    then
+      break
+    else
+      rc=$?
+      (( rc == 2 )) || exit "$rc"
+    fi
+  done
 fi
 if [[ ! -e $passwd_file ]]; then
   ask "最初のダッシュボード閲覧者（Basic 認証のユーザー名）" ""
