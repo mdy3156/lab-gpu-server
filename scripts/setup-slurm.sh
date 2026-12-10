@@ -279,7 +279,12 @@ if ! runuser -u slurm -- test -w "$state"; then
     install -d -o slurm -g slurm -m 0750 "$state"
 fi
 [[ -d "$spool" ]] || install -d -m 0755 "$spool"
-[[ -d /var/log/slurm ]] || install -d -o slurm -g slurm -m 0755 /var/log/slurm
+# Some native packages create an empty root-owned log directory. Existing
+# non-writable sites may already provision a writable controller log.
+if [[ ! -L /var/log/slurm ]] && ! runuser -u slurm -- test -w /var/log/slurm &&
+    [[ ! -e /var/log/slurm || -n $(find /var/log/slurm -maxdepth 0 -type d -empty -print) ]]; then
+    install -d -o slurm -g slurm -m 0750 /var/log/slurm
+fi
 systemctl enable --now munge mariadb
 existing_db=$(mariadb "${db_transport[@]}" -BN -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$db'")
 dbd_config=$candidate/slurmdbd.conf

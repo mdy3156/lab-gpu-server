@@ -81,6 +81,7 @@ test -z "$(ls -A /root/services)"
 rm /root/mock/fail-slurmdbd
 printf 'y\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/first
 test "$(/usr/bin/scontrol -V)" = 'slurm 26.11.0'
+runuser -u slurm -- test -w /var/log/slurm/slurmctld.log || runuser -u slurm -- test -w /var/log/slurm
 /usr/sbin/slurmrestd -d list 2>&1 | grep -q v0.0.46
 sacctmgr -nP show assoc user=student format=Cluster,Account,User | grep -qxF 'lab-gpu-server|lab|student'
 cp /root/service-actions /root/actions-before-repeat
