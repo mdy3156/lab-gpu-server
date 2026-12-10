@@ -55,7 +55,8 @@ def render(config, topology, gpu_xml):
             raise ValueError("invalid GPU type name")
         for gpu in gpus:
             model = gpu.findtext("product_name", "").lower().replace(" ", "_")
-            if gpu_type.lower() not in model:
+            # Older GRES configurations may record the model without spaces.
+            if gpu_type.lower() not in model and gpu_type.lower() not in model.replace("_", ""):
                 raise ValueError(f"GPU type {gpu_type!r} does not match {model!r}")
 
     values = dict(node=node, partition=partition, boards=boards, sockets=sockets,

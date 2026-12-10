@@ -81,8 +81,18 @@ python3 scripts/migrate-hub-config.py "$candidate" "$backup/config-check.toml"
 cmp -s "$candidate" "$backup/config-check.toml" || fail "候補に旧形式の設定が残っています。"
 
 manage_slurm=0
+legacy_slurm=0
 ask "このサーバーの Slurm 設定・会計・利用者登録をセットアップしますか？（外部管理の場合は n） [Y/n]" y && manage_slurm=1
-if (( ! manage_slurm )); then
+if (( manage_slurm )); then
+  rc=0
+  bash scripts/check-slurm-installation.sh || rc=$?
+  if (( rc != 0 )); then
+    (( rc == 2 )) || exit "$rc"
+    bash scripts/migrate-prefix-slurm.sh check "$candidate" "$backup"
+    ask "上記の旧クラスタを退避し、MPS を使わない新クラスタに切り替えますか？ [y/N]" n || exit 0
+    legacy_slurm=1
+  fi
+else
   sinfo --noheader >/dev/null
   available_qos=$(sacctmgr -nP show qos normal format=Name)
   [[ $available_qos == normal ]] || fail "既存 Slurm で normal QoS を確認できません。"
@@ -163,7 +173,12 @@ undo_hub() {
 }
 trap undo_hub EXIT
 trap 'exit 1' HUP INT TERM
-if (( hub_change )); then
+if (( legacy_slurm )); then
+  # The migration closes submissions before stopping the Hub and its spawners.
+  hub_stopped=$active
+  bash scripts/migrate-prefix-slurm.sh apply "$candidate" "$backup"
+  hash -r
+elif (( hub_change )); then
   if (( active )) || { [[ -s $INSTALL_DIR/state/jupyterhub.sqlite ]] &&
                        { (( ! manage_slurm )) || systemctl is-active --quiet slurmctld; }; }; then
     check_hub_jobs
@@ -174,7 +189,9 @@ if (( hub_change )) && [[ -d $INSTALL_DIR ]]; then
   tar -C /opt -cpf "$backup/lab-server.tar" lab-server
   tar -tf "$backup/lab-server.tar" >/dev/null
 fi
-if (( manage_slurm )); then bash scripts/setup-slurm.sh "$candidate" "$backup"; fi
+if (( manage_slurm && !legacy_slurm )); then
+  bash scripts/setup-slurm.sh "$candidate" "$backup"
+fi
 if (( hub_change )); then
   if [[ $config != "$INSTALL_DIR/"* && -f $config ]]; then
     cp -p "$config" "$backup/external.toml"

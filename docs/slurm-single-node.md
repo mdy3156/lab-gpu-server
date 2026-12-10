@@ -11,6 +11,20 @@ Ubuntu 単一ノードでは `./setup.sh` で Slurm 管理を選ぶと、配置�
 
 既存の Slurm に初めて会計を追加する場合は、既存クラスタ名・state・ユーザーを保存したうえで、新規 DB の初期化と利用者登録の手順を使います。登録ファイル中のクラスタ名は既存環境に合わせてください。
 
+### 旧 Slurm からの移行
+
+`/opt/slurm/<version>` の旧 Slurm から Ubuntu パッケージ版への一回限りの移行は、単一ノード・旧パーティション `UP`・旧会計なし・対象パッケージ導入済みが前提です（`apple` 実機での切り替えは未検証）。
+
+`./setup.sh` で Slurm 管理を選ぶとコマンドとユニットを照合し、差分・対象ファイル・旧クラスタ名/ノードを表示します。確認で `y` を選ぶと旧パーティションを `INACTIVE` にし、保留を含む全キューが空であることを再確認後、Hub と旧サービスを停止して旧設定・state/spool・unit/CLI 別名の原本をバックアップ配下の `legacy-slurm/` へ退避します（元の `/opt` や spool は残ります）。
+
+新環境はクラスタ `lab-gpu-server` と実ホスト名でジョブ番号を独立管理し、`--gres=gpu:1` 等の全 GPU 単位を用います（`--gres=mps:…` は廃止）。利用者欄にはジョブを投入する学生・管理者の Linux 名を指定します。
+
+移行後は SSH 再ログインした一般ユーザーで `readlink -f "$(command -v sbatch)"`、`printenv SLURM_CONF`、`sinfo -N -o "%N %P %t %G"`、`squeue` を確認し、`/opt` 旧版を向くユーザーの `PATH` や `SLURM_CONF` を修正してください。
+
+Slurm 段階の失敗時は新サービス停止を条件に旧 unit/CLI とパーティション状態を戻します。新 Slurm 起動確認後の Hub や Web の失敗は `./setup.sh` を再実行します。
+
+手動復旧が必要な時のみ、メンテナンス中に新規投入を止めて全キューが空なのを確認し、Hub と新 `slurmd`・`slurmctld`・`slurmdbd` を停止して新 Slurm の自動起動を無効化します。次に今回の `slurm-deployment.log` で追える `/etc/slurm` バックアップを `scripts/deploy-slurm-config.sh rollback` で復元し（会計 DB は保持）、`legacy-slurm/system-files.tar` を root で `/` に展開して元の unit・起動リンク・クライアントを戻します。その後 `systemctl daemon-reload` を実行して旧 `slurmctld`/`slurmd` を起動し、旧 `scontrol` で `legacy-slurm/partition` ファイルの記録どおり `State=UP` とし、変更していた Hub は既存 README の復旧手順に従ってください。
+
 ## 2. 事前確認とバックアップ（既存環境のみ）
 
 会計未導入なら `sacctmgr`、`slurmdbd` と DB ダンプの操作は省きます。既存 DB を使う場合はデータベース名を実環境に合わせます。既存環境ではサービス停止前に `StateSaveLocation`、サービス状態、会計設定を root 専用の一時ディレクトリへ退避する。`sacctmgr` は `cluster`、`assoc`、`qos` を別コマンドで取得する。

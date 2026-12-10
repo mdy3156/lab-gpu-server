@@ -39,6 +39,14 @@ class SlurmConfigTest(unittest.TestCase):
         self.assertIn("Gres=gpu:a100:3", files["slurm.conf"])
         self.assertIn("Type=a100 File=", files["gres.conf"])
 
+    def test_existing_compact_gpu_type(self):
+        model = "NVIDIA RTX 6000 Ada Generation"
+        gpu_type = "nvidiartx6000adageneration"
+        files = generator.render(dict(PROFILE, gres_type=gpu_type), TOPOLOGY,
+                                 GPUS.replace("NVIDIA A100", model))
+        self.assertIn(f"Gres=gpu:{gpu_type}:3", files["slurm.conf"])
+        self.assertIn(f"Type={gpu_type} File=", files["gres.conf"])
+
     def test_refuse_unschedulable_or_ambiguous_topology(self):
         for changes, topology, gpus in (
             ({"reserved_cores": 1}, TOPOLOGY, GPUS),
