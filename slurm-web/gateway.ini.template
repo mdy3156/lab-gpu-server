@@ -1,10 +1,10 @@
 [ui]
-host=https://__LAB_SERVER_NAME__/hub/status
-path=/usr/local/share/lab-server/slurm-web-4.2.0-hub-jobs-v2
+host=https://__LAB_SERVER_NAME__/status
+path=/usr/local/share/lab-server/slurm-web-4.2.0-pam-v1
 
 [agents]
 url=http://127.0.0.1:5012
 
-# Nginx checks the Hub session for every public dashboard request.
+# Nginx checks the portal session for every public dashboard request.
 [authentication]
 enabled=no

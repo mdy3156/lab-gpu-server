@@ -1,0 +1,9 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slurm-web · {% if logout %}ログアウト{% else %}ログイン{% end %}</title>
+<style>body{font:1rem/1.6 system-ui;max-width:26rem;margin:10vh auto;padding:1rem;color:#162938}label{display:block;margin:1rem 0}input,button{font:inherit;padding:.4rem}input{display:block;width:95%}</style>
+<h1>Slurm-web</h1><form method="post">{% module xsrf_form_html() %}
+{% if logout %}<button>ログアウト</button> <a href="/status/">戻る</a>
+{% else %}{% if failed %}<p role="alert">ログインできませんでした。</p>{% end %}
+<label>Linux ユーザー名<input name="username" autocomplete="username" required autofocus></label>
+<label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+<button>ログイン</button>{% end %}</form></html>

@@ -35,7 +35,7 @@ hashes=/etc/lab-server/web.sha256
 hub=/etc/nginx/conf.d/lab-server-jupyterhub.conf
 source_file=/etc/apt/sources.list.d/rackslab.sources
 keyring=/usr/share/keyrings/rackslab.gpg
-units=(lab-slurmrestd.service lab-slurm-web-agent.service lab-slurm-web-gateway.service lab-status.timer)
+units=(lab-portal.service lab-slurmrestd.service lab-slurm-web-agent.service lab-slurm-web-gateway.service lab-status.timer)
 mkdir -m0700 "$backup/files"
 touch "$backup/changed" "$backup/units"
 echo "Web backup and candidates: $backup"
@@ -43,7 +43,7 @@ echo "Web backup and candidates: $backup"
 # Plain values, never evaluated as shell input.
 if [[ -e $site ]]; then
   mapfile -t settings < "$site"
-  [[ ${#settings[@]} == 3 || ( ${#settings[@]} == 4 && ${settings[3]} == hub-job-control-v1 ) ]] ||
+  [[ ${#settings[@]} == 3 || ( ${#settings[@]} == 4 && ${settings[3]} =~ ^(hub-job-control-v1|pam-portal-v1)$ ) ]] ||
     die "Unknown web settings in $site"
   LAB_SERVER_NAME=${LAB_SERVER_NAME:-${settings[0]}}
   LAB_SERVER_TLS_CERT=${LAB_SERVER_TLS_CERT:-${settings[1]}}
@@ -65,7 +65,7 @@ fi
 echo "HTTPS: $LAB_SERVER_NAME  証明書: $LAB_SERVER_TLS_CERT  秘密鍵: $LAB_SERVER_TLS_KEY"
 export LAB_SERVER_NAME LAB_SERVER_TLS_CERT LAB_SERVER_TLS_KEY
 bash "$root/scripts/stage-slurm-web.sh" "$work"
-printf '%s\n' "$LAB_SERVER_NAME" "$LAB_SERVER_TLS_CERT" "$LAB_SERVER_TLS_KEY" hub-job-control-v1 > "$work/web.conf"
+printf '%s\n' "$LAB_SERVER_NAME" "$LAB_SERVER_TLS_CERT" "$LAB_SERVER_TLS_KEY" pam-portal-v1 > "$work/web.conf"
 # Match the Hub endpoint that the parent verified, including site-specific ports.
 health_url=${LAB_SETUP_HUB_HEALTH_URL:-http://127.0.0.1:8000/hub/health}
 origin_pattern='^(https?://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]+)?)/'
@@ -74,7 +74,22 @@ upstream=${BASH_REMATCH[1]}
 sed -e "s|__LAB_SERVER_NAME__|$LAB_SERVER_NAME|g" -e "s|__LAB_SERVER_TLS_CERT__|$LAB_SERVER_TLS_CERT|g" \
     -e "s|__LAB_SERVER_TLS_KEY__|$LAB_SERVER_TLS_KEY|g" -e "s|proxy_pass http://127.0.0.1:8000;|proxy_pass $upstream;|" "$root/nginx/jupyterhub.conf" > "$work/hub.conf"
 
-sed "s|__LAB_HUB_UPSTREAM__|$upstream|" "$root/nginx/status.conf" > "$work/status.conf"
+cp "$root/nginx/status.conf" "$work/status.conf"
+python3 - "${LAB_SERVER_CONFIG:-$root/config/lab-server.toml}" > "$work/portal.json" <<'PYCONF'
+import json, os, sys, tomllib
+with open(sys.argv[1], "rb") as src:
+    settings = tomllib.load(src)
+hub = settings["jupyterhub"]
+if not isinstance(hub["admin_users"], list) or not all(isinstance(name, str) for name in hub["admin_users"]):
+    sys.exit("jupyterhub.admin_users must be a list of Linux user names")
+if type(hub["allow_all"]) is not bool:
+    sys.exit("jupyterhub.allow_all must be true or false")
+users = os.getenv("PORTAL_USERS", "").split() or None
+if users is None and (hub["authenticator_class"] not in ("pam", "jupyterhub.auth.PAMAuthenticator") or not hub["allow_all"]):
+    sys.exit("Set PORTAL_USERS in setup.conf before migrating a restricted or customized Hub login policy.")
+print(json.dumps(dict(host=os.environ["LAB_SERVER_NAME"], users=users, admins=hub["admin_users"],
+                      lab_hub_job_name=settings["slurm"]["job_name"])))
+PYCONF
 
 if [[ ! -f $LAB_SERVER_TLS_KEY || ! -f $LAB_SERVER_TLS_CERT ]]; then
   [[ ! -e $LAB_SERVER_TLS_KEY && ! -L $LAB_SERVER_TLS_KEY && ! -e $LAB_SERVER_TLS_CERT && ! -L $LAB_SERVER_TLS_CERT ]] ||
@@ -119,6 +134,10 @@ put() {
   mv -Tf -- "$temp" "$dest"
 }
 
+portal_ready() {
+  [[ $(curl --noproxy '*' -sS --max-time 2 --unix-socket /run/lab-portal/auth.sock -o /dev/null -w '%{http_code}' http://localhost/session) == 401 ]]
+}
+
 restoring=0
 masks=()
 restore() {
@@ -147,6 +166,10 @@ restore() {
           else systemctl restart "$unit" || restoring=1; fi
         fi
       done < "$backup/units"
+      if grep -q '^lab-portal.service active ' "$backup/units"; then
+        for _ in {1..20}; do portal_ready 2>/dev/null && break; sleep 0.25; done
+        portal_ready || restoring=1
+      fi
     fi
     echo "Web setup failed. Check the web backup $backup and journalctl before retrying." >&2
     if (( restoring )); then echo "Previous file or service state could not be fully restored." >&2; fi
@@ -190,7 +213,7 @@ for pair in slurm-web-agent:slurm-web-agent slurm-web-gateway:slurm-web-gateway 
   fi
 done
 packages=("slurmrestd=$slurm_version" slurm-web-agent=4.2.0-2.ubuntu2404 slurm-web-gateway=4.2.0-2.ubuntu2404
-          uwsgi-core uwsgi-plugin-python3 sysstat nginx patch)
+          uwsgi-core uwsgi-plugin-python3 sysstat nginx patch python3-pamela python3-tornado)
 if ! command -v npm >/dev/null; then packages+=(npm); fi
 for package in "${packages[@]}"; do
   installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "${package%=*}" 2>/dev/null || :)
@@ -240,9 +263,9 @@ else
   grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/lab-server.d/\*\.conf;' "$hub" ||
     die "Preserved customized $hub. Merge the status include in the Hub HTTPS location before retrying."
   if ! cmp -s <(sed -E '/^[[:space:]]*(#.*)?$/d' "$hub") <(sed -E '/^[[:space:]]*(#.*)?$/d' "$work/hub.conf"); then
-    echo "カスタム HTTPS 設定: $hub。/hub/status/ でも Hub と同じ接続元制限を受けるか確認してください。"
+    echo "カスタム HTTPS 設定: $hub。/status/ でも Hub と同じ接続元制限を受けるか確認してください。"
     echo "location / 専用のルールはその内側の include へ統合し、既存の外部認証・Basic 認証の適用範囲も確認してください。"
-    ask "/hub/status/ に必要なアクセス制限を統合しましたか？（yes/no）" no
+    ask "/status/ に必要なアクセス制限を統合しましたか？（yes/no）" no
     [[ $REPLY == yes ]] || die "カスタム vhost を維持しました。統合後に再実行してください。"
   fi
   own_hub=0
@@ -267,6 +290,26 @@ if [[ -f $status_snippet && ! -L $status_snippet ]] &&
   install -m0644 "$work/status.conf" "$status_snippet"
 fi
 for spec in "$work/status.conf:/etc/nginx/lab-server.d/status.conf" "$work/lab-slurm-web.conf:/etc/nginx/conf.d/lab-slurm-web.conf"; do
+  put "${spec%:*}" "${spec#*:}" 0644
+  managed+=("${spec#*:}")
+done
+portal_dir=/etc/lab-server/portal
+for dir in /etc/lab-server "$portal_dir"; do
+  if [[ -e $dir || -L $dir ]]; then
+    [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 && -z $(find "$dir" -maxdepth 0 -perm /022 -print) ]] || die "Unsafe portal directory: $dir"
+  else
+    install -d -m0755 "$dir"
+  fi
+done
+[[ -z $(find "$portal_dir" -mindepth 1 \( ! -user root -o -perm /022 -o -type l \) -print -quit) ]] || die "Unsafe files in $portal_dir"
+for file in /etc/lab-server/portal.json /etc/pam.d/lab-slurm-web /etc/systemd/system/lab-portal.service; do
+  if [[ -e $file || -L $file ]]; then
+    [[ -f $file && ! -L $file && $(stat -c %u "$file") == 0 && -z $(find "$file" -perm /022 -print) ]] || die "Unsafe portal file: $file"
+  fi
+done
+for spec in "$root/slurm-web/portal.py:$portal_dir/portal.py" "$root/slurm-web/portal.html:$portal_dir/portal.html" \
+            "$root/config/slurm_actions.py:$portal_dir/slurm_actions.py" "$root/config/job_control.html:$portal_dir/job_control.html" \
+            "$root/slurm-web/portal.pam:/etc/pam.d/lab-slurm-web" "$work/portal.json:/etc/lab-server/portal.json"; do
   put "${spec%:*}" "${spec#*:}" 0644
   managed+=("${spec#*:}")
 done
@@ -302,11 +345,12 @@ gateway_socket=/run/lab-slurm-web/gateway.sock
 cluster=$(sed -n 's/^cluster=//p' /etc/slurm-web/agent.ini)
 [[ $cluster =~ ^[a-zA-Z0-9_.-]+$ ]] || die "Invalid Slurm-web cluster name"
 portal_status() {
+  portal_ready || return 1
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/config.json |
     python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["API_SERVER"] != sys.argv[1])' \
-      "https://$LAB_SERVER_NAME/hub/status" || return 1
+      "https://$LAB_SERVER_NAME/status" || return 1
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/ |
-    grep -Fq 'src="/hub/status/assets/' || return 1
+    grep -Fq 'src="/status/assets/' || return 1
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/api/anonymous |
     python3 -c 'import json, sys; print("header = \"Authorization: Bearer " + json.load(sys.stdin)["token"] + "\"")' |
     curl --config - --noproxy '*' -fsS --max-time 8 --unix-socket "$gateway_socket" \
@@ -326,7 +370,7 @@ systemctl reload-or-restart nginx
 # A successful TLS handshake and access control are required before declaring success.
 for attempt in {1..10}; do
   if status=$(curl --noproxy '*' -sS --max-time 4 --cacert "$LAB_SERVER_TLS_CERT" \
-      --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code}' "https://$LAB_SERVER_NAME/hub/status/api/anonymous") &&
+      --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code}' "https://$LAB_SERVER_NAME/status/api/anonymous") &&
      [[ $status == 302 || $status == 403 ]] && grep -iq '^X-Lab-Dashboard: Slurm-web[[:space:]]*$' "$work/response.headers"; then
     break
   fi
@@ -338,4 +382,4 @@ save_file "$site"; save_file "$hashes"
 install -m0600 "$work/web.conf" "$site"
 sha256sum -- "${managed[@]}" > "$work/web.sha256"
 install -m0600 "$work/web.sha256" "$hashes"
-echo "Slurm-web is ready at https://$LAB_SERVER_NAME/hub/status/"
+echo "Slurm-web is ready at https://$LAB_SERVER_NAME/status/"

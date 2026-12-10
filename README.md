@@ -1,6 +1,6 @@
 # 研究室 GPU サーバー運用ガイド
 
-研究室の Ubuntu サーバー 1 台（GPU 3 枚・物理 36 コア）を想定しています。JupyterHub では GPU 1〜3 枚のプロファイルから選びます。SSH では CPU のみのジョブも投入できます。両方のジョブを同じ Linux ユーザーとして Slurm が管理します。大学 VPN 内の `/hub/status/` から Slurm-web を開けます（旧 `/status/` 以下からも転送されます）。メール通知は各利用者が `~/.slurm/defaults` に宛先とイベントを一度登録すると、以後のジョブで有効になります。
+研究室の Ubuntu サーバー 1 台（GPU 3 枚・物理 36 コア）を想定しています。JupyterHub では GPU 1〜3 枚のプロファイルから選びます。SSH では CPU のみのジョブも投入できます。両方のジョブを同じ Linux ユーザーとして Slurm が管理します。大学 VPN 内の `/status/` から Slurm-web を開けます（旧 `/hub/status/` 以下からも転送されます）。メール通知は各利用者が `~/.slurm/defaults` に宛先とイベントを一度登録すると、以後のジョブで有効になります。
 
 ## ドキュメント
 
@@ -51,7 +51,7 @@ sudoedit /etc/lab-server/setup.conf
 主な項目は次のとおりです（シェル引用符なしの値で記述します）。
 
 - **`MANAGE_SLURM=auto|yes|no`**: `auto` は `sinfo` と `normal` QoS が稼働中かつ `SLURM_USERS` 未指定なら既存 Slurm を維持し、それ以外はローカル Slurm を管理します。`yes` はユーザー関連付けを含めて管理、`no` は既存 Slurm（`sinfo` と `normal` QoS が前提）を維持します。
-- **`MANAGE_WEB=yes|no`** と **TLS 設定（`LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`）**: `MANAGE_WEB=yes` で JupyterHub と同じ Nginx HTTPS (443) 上のダッシュボードを管理します。ホスト名や TLS パスを空にすると、既存の Web 設定（`/etc/lab-server/web.conf`）や Nginx vhost の既設定を再利用します。
+- **`MANAGE_WEB=yes|no`**、**`MANAGE_HUB=yes|no`**、**`PORTAL_USERS`** と **TLS 設定（`LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`）**: `MANAGE_WEB=yes` で JupyterHub と同じ Nginx HTTPS (443) 上のダッシュボードを管理します。ホスト名や TLS パスを空にすると、既存の Web 設定（`/etc/lab-server/web.conf`）や Nginx vhost の既設定を再利用します。一部ユーザーのみ閲覧を許可する場合は `PORTAL_USERS` に空白区切りで指定します（既定の Hub ログイン制限がある場合やカスタム認証では指定必須）。JupyterHub は現状のまま維持されますが、将来 Hub を停止した後は `MANAGE_HUB=no`（既定 `yes`）で Hub を再起動・導入せずに `./setup.sh` を実行できます。
 - **`SLURM_USERS`・`SSH_USERS`・`ENABLE_SSH=yes|no`**: Slurm へ登録する Linux ユーザー、SSH の UID 単位制限を適用する学生ユーザー、`openssh-server` の有効化を指定します。
 - **`SMTP_HOST`・`SMTP_PORT`・`SMTP_WRAPPER`・`SMTP_SASL`**: 大学確認済みの SMTP リレーを設定します（空欄なら変更しません）。`SMTP_SASL=yes` を使う場合は、root 所有・`0600` の専用資格ファイル `/etc/postfix/lab-sasl-passwd` に `[host]:port ユーザー名:パスワード` を保存しておきます。個人の `~/.slurm/defaults` はそのまま残ります。
 
@@ -59,7 +59,7 @@ sudoedit /etc/lab-server/setup.conf
 
 - **設定の確認**: 新旧の Hub 設定候補に差分や手動移行が必要な項目があれば表示されます。
 - **Slurm の構成**: 管理対象時は実機値・変更差分を確認し、キューが空の状態で適用します。
-- **Web ダッシュボード（任意）**: 認証は JupyterHub のログインセッションを共有するため、Web 専用のユーザーや `htpasswd` 設定は不要です。
+- **Web ダッシュボード（任意）**: 独立した `lab-portal.service` による Linux PAM 認証（JupyterHub とは別のログイン・ログアウト）を使用するため、Web 専用のユーザーや `htpasswd` 設定は不要です。
 - **Hub の更新**: 更新が必要な場合、停止 → `/opt/lab-server` 全体のバックアップ → DB 更新 → サービス起動 → HTTP 確認の順に進みます。
 
 ### 失敗時の挙動と再実行
@@ -118,8 +118,8 @@ idle_timeout_seconds = 0
 
 ## ネットワークと HTTPS（Nginx）
 
-- 既存の JupyterHub 用 Nginx HTTPS (443) 上に Slurm-web 4.2.0 (`/hub/status/`) とハードウェア監視 (`/hub/status/hardware/`) を統合公開します（旧 `/status/` 以下は新 URL へ転送されます）。
-- セットアップ、アクセス制御、JupyterHub セッション連携認証、バックアップと復元の手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
+- 既存の JupyterHub 用 Nginx HTTPS (443) 上に Slurm-web 4.2.0 (`/status/`) とハードウェア監視 (`/status/hardware/`) を統合公開します（旧 `/hub/status/` 以下は新 URL へ転送されます）。
+- セットアップ、アクセス制御、独立ポータルによる Linux PAM 認証、バックアップと復元の手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
 
 ホストのファイアウォールと大学側の経路で HTTPS・SSH の接続元を制限します。Hub 内部 API、single-user サーバーの動的ポート、Slurm と DB のサービスは利用者端末へ公開しません。
 
@@ -136,4 +136,4 @@ idle_timeout_seconds = 0
   - Python 3.12 / JupyterHub 6.2 / BatchSpawner 1.3 での Hub 初期化・ジョブ生成テスト
 - **現場未検証・本番環境で確認すべき項目**:
   - 実機 GPU 環境での新版全体の動作確認（GPU 隔離、GPU 各枚数割当、同一ユーザー共有、Notebook、Python 仮想環境、Web からのジョブ操作・ハードウェア監視表示を含む）
-  - 実 PAM / SSH 認証、実機での新しい JupyterHub 統合認証の動作、大学 VPN 経由アクセスと SMTP 通知、実環境でのアイドル終了動作
+  - 実 PAM / SSH 認証、実機でのダッシュボード（独立ポータル PAM 認証、実機未適用）の動作、大学 VPN 経由アクセスと SMTP 通知、実環境でのアイドル終了動作

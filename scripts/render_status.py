@@ -55,7 +55,7 @@ a{color:#135b78}header{border-bottom:2px solid #244f62;padding-bottom:1rem}h1{ma
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr));gap:.8rem}article,pre{padding:1rem;background:white;border:1px solid #c9d6dc;border-radius:.5rem}
 strong{display:block;font:600 1.9rem/1.5 system-ui;font-variant-numeric:tabular-nums}progress{width:100%;height:.75rem;accent-color:#10755d}small{display:block;margin-top:.5rem;overflow-wrap:anywhere}
 pre{overflow:auto}summary{cursor:pointer}h2+small{margin-bottom:.6rem}
-</style><header><a href="/hub/status/">Slurm-web に戻る</a><h1>計算資源の使用状況</h1>''')
+</style><header><a href="/status/">Slurm-web に戻る</a><h1>計算資源の使用状況</h1>''')
     uptime = timedelta(seconds=int(float(Path("/proc/uptime").read_text().split()[0])))
     print(f'{escape(socket.gethostname())} · {now:%Y-%m-%d %H:%M:%S %Z} · 稼働 {uptime.days}日 {uptime.seconds//3600}時間 · 約1分ごとに更新</header>')
     if len(node_rows) == 1:

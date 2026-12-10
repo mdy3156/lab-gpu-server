@@ -1,7 +1,10 @@
 # Installed once in /etc/lab-server/setup.conf. Use literal values without shell quotes.
 # auto keeps a working Slurm installation with normal QoS; yes also manages associations.
+MANAGE_HUB=yes
 MANAGE_SLURM=auto
 MANAGE_WEB=yes
+# Optional space-separated Linux users allowed to log in to the dashboard.
+PORTAL_USERS=
 SLURM_USERS=
 SSH_USERS=
 ENABLE_SSH=no

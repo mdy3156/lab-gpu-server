@@ -1,0 +1,19 @@
+[Unit]
+Description=Linux PAM login and Slurm job controls for the lab dashboard
+After=munge.service
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB /etc/lab-server/portal/portal.py
+Group=www-data
+RuntimeDirectory=lab-portal
+RuntimeDirectoryMode=0750
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

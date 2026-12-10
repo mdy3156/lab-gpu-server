@@ -10,7 +10,7 @@
 +  manageUrl.value = ''
 +  // The upstream job detail router parses numeric IDs.
 +  if (!/^[1-9][0-9]*$/.test(String(job))) return
-+  const url = `/hub/status/manage/${job}`
++  const url = `/status/manage/${job}`
 +  const controller = new AbortController()
 +  onCleanup(() => controller.abort())
 +  try {
@@ -19,7 +19,7 @@
 +    })
 +    if (!controller.signal.aborted && res.status === 204) manageUrl.value = url
 +  } catch {
-+    // The read-only job details still work when the Hub is unavailable.
++    // The read-only job details still work when the action page is unavailable.
 +  }
 +}, { immediate: true })
 +

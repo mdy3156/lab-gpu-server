@@ -1,0 +1,5 @@
+#%PAM-1.0
+auth requisite pam_usertype.so isregular
+auth include login
+account required pam_shells.so
+account include login

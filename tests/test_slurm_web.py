@@ -18,7 +18,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class SlurmWebTest(unittest.TestCase):
     def setUp(self):
         self.base = os.environ["LAB_STATUS_TEST_URL"].rstrip("/")
-        self.assertTrue(self.base.startswith("https://") and self.base.endswith("/hub/status"))
+        self.assertTrue(self.base.startswith("https://") and self.base.endswith("/status"))
         self.cookies = http.cookiejar.CookieJar()
         context = ssl.create_default_context(cafile=os.environ.get("LAB_STATUS_TEST_CA"))
         self.browser = urllib.request.build_opener(
@@ -38,7 +38,7 @@ class SlurmWebTest(unittest.TestCase):
     def test_authenticated_dashboard(self):
         for path in ("/", "/api/anonymous", "/api/clusters", "/hardware/"):
             self.assertEqual(self.request(path)[0], 302, path)
-        login = self.base.removesuffix("/status") + "/login"
+        login = self.base + "/auth/login"
         self.browser.open(login, timeout=15).close()
         token = next(c.value for c in self.cookies if c.name == "_xsrf")
         data = urllib.parse.urlencode({
@@ -46,11 +46,11 @@ class SlurmWebTest(unittest.TestCase):
             "password": os.environ["LAB_STATUS_TEST_PASSWORD"],
         }).encode()
         with self.assertRaises(urllib.error.HTTPError) as redirect:
-            self.browser.open(login, data=data, timeout=15)
-        self.assertEqual(redirect.exception.code, 302)
+            self.browser.open(urllib.request.Request(login, data=data, headers={"Origin": self.base.removesuffix("/status")}), timeout=15)
+        self.assertEqual(redirect.exception.code, 303)
         status, html = self.request("/")
         self.assertEqual(status, 200)
-        self.assertIn(b'href="/hub/status/hardware/"', html)
+        self.assertIn(b'href="/status/hardware/"', html)
         status, result = self.request("/api/anonymous")
         self.assertEqual(status, 200)
         bearer = "Bearer " + json.loads(result)["token"]

@@ -19,17 +19,6 @@ exec 9>/run/lab-server-setup.lock
 flock -n 9 || fail "別のセットアップが実行中です。"
 command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || fail "systemd を使用する対象サーバーで実行してください。"
 python3 -c 'import tomllib' || fail "Python 3.11 以降が必要です。"
-if [[ -e "${SERVICE_LINK}" || -L "${SERVICE_LINK}" ]]; then
-  if [[ ! -L "${SERVICE_LINK}" || "$(readlink -f "${SERVICE_LINK}")" != "${INSTALL_DIR}/systemd/jupyterhub.service" ]]; then
-    echo "ERROR: review the existing service at ${SERVICE_LINK} before installing." >&2
-    exit 1
-  fi
-fi
-fragment=$(systemctl show -p FragmentPath --value jupyterhub.service || :)
-if [[ -n $fragment && $(realpath -m "$fragment") != "$INSTALL_DIR/systemd/jupyterhub.service" ]]; then
-  fail "別の JupyterHub ユニットが存在します。サービス構成を確認してください: $fragment"
-fi
-
 # systemd starts the Hub as root from this tree, including its Python venv.
 if [[ -e "${INSTALL_DIR}" || -L "${INSTALL_DIR}" ]]; then
   unsafe_path="$(find "${INSTALL_DIR}" \
@@ -92,15 +81,28 @@ while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in ''|'#'*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    MANAGE_SLURM|MANAGE_WEB|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
     *) fail "$site の不明な項目: $key" ;;
   esac
   [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
   export "$key=${line#*=}"
 done < "$site"
-for key in MANAGE_WEB ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
+for key in MANAGE_HUB MANAGE_WEB ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
+
+if [[ ${MANAGE_HUB:-yes} == yes ]]; then
+  if [[ -e "${SERVICE_LINK}" || -L "${SERVICE_LINK}" ]]; then
+    if [[ ! -L "${SERVICE_LINK}" || "$(readlink -f "${SERVICE_LINK}")" != "${INSTALL_DIR}/systemd/jupyterhub.service" ]]; then
+      echo "ERROR: review the existing service at ${SERVICE_LINK} before installing." >&2
+      exit 1
+    fi
+  fi
+  fragment=$(systemctl show -p FragmentPath --value jupyterhub.service || :)
+  if [[ -n $fragment && $(realpath -m "$fragment") != "$INSTALL_DIR/systemd/jupyterhub.service" ]]; then
+    fail "別の JupyterHub ユニットが存在します。サービス構成を確認してください: $fragment"
+  fi
+fi
 
 manage_slurm=0
 legacy_slurm=0
@@ -116,6 +118,7 @@ if (( manage_slurm )); then
   bash scripts/check-slurm-installation.sh || rc=$?
   if (( rc != 0 )); then
     (( rc == 2 )) || exit "$rc"
+    [[ ${MANAGE_HUB:-yes} == yes ]] || fail "旧 Slurm の初回移行は MANAGE_HUB=yes で行ってください。"
     bash scripts/migrate-prefix-slurm.sh check "$candidate" "$backup"
     ask "上記の旧クラスタを退避し、MPS を使わない新クラスタに切り替えますか？ [y/N]" n || exit 0
     legacy_slurm=1
@@ -145,6 +148,7 @@ for file in config/*.py config/*.html systemd/jupyterhub.service bin/*; do
 done
 if ! cmp -s "$candidate" "$config"; then hub_change=1; fi
 if [[ ! -f $marker || ! -f $config ]] || ! hub_settings_hash | cmp -s - "$marker"; then hub_change=1; fi
+if [[ ${MANAGE_HUB:-yes} == no ]]; then hub_change=0; deps=0; fi
 active=0
 systemctl is-active --quiet jupyterhub && active=1
 check_hub_jobs() {
@@ -164,6 +168,9 @@ sync_to_install_dir() {
   local -a exclude_config=()
   if [[ -e "${INSTALL_DIR}/config/lab-server.toml" ]]; then
     exclude_config=(--exclude=config/lab-server.toml)
+  fi
+  if [[ ${MANAGE_HUB:-yes} == no ]]; then
+    exclude_config+=(--exclude=bin --exclude=config --exclude=requirements.txt --exclude=systemd/jupyterhub.service)
   fi
   tar "${exclude_config[@]}" --exclude='config/*.local.toml' --exclude=config/jupyterhub.env \
     --exclude=__pycache__ --exclude='*.pyc' -C "${SOURCE_DIR}" -cf - \
@@ -229,7 +236,8 @@ if (( hub_change )); then
   hub_modified=1
 fi
 sync_to_install_dir
-if ! cmp -s "$candidate" "$config"; then
+if [[ ${MANAGE_HUB:-yes} == yes || ! -e $config ]] && ! cmp -s "$candidate" "$config"; then
+  [[ -d $(dirname "$config") ]] || install -d -m0755 "$(dirname "$config")"
   tmp=$(mktemp "$(dirname "$config")/.lab-server.XXXXXXXX")
   cp "$candidate" "$tmp"
   if [[ -e $config ]]; then chmod --reference="$config" "$tmp"; chown --reference="$config" "$tmp"; fi
@@ -249,14 +257,6 @@ if (( hub_change )); then
 
   LAB_SERVER_CONFIG="$config" "$INSTALL_DIR/venv/bin/jupyterhub" upgrade-db -f "$INSTALL_DIR/config/jupyterhub_config.py"
 fi
-activation_attempted=1
-if [[ ! -e $SERVICE_LINK ]]; then
-  new_link=1
-  ln -sfn "$INSTALL_DIR/systemd/jupyterhub.service" "$SERVICE_LINK"
-fi
-systemctl daemon-reload
-systemctl enable --now jupyterhub
-# Verify the HTTP route; a process may exit just after systemctl start succeeds.
 url=$(python3 - "$config" "$bind_override" <<'PYURL'
 import sys, tomllib
 from urllib.parse import urlsplit
@@ -268,16 +268,26 @@ if ":" in host: host = f"[{host}]"
 print(f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "") + url.path.rstrip("/") + "/hub/health")
 PYURL
 )
-ready=0
-for _ in {1..30}; do
-  if systemctl is-active --quiet jupyterhub &&
-     [[ $(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "$url") == 200 ]]; then ready=1; break; fi
-  sleep 1
-done
-(( ready )) || fail "Hub の疎通確認に失敗しました: $url"
-if (( hub_change )); then hub_settings_hash > "$marker"; fi
+if [[ ${MANAGE_HUB:-yes} == yes ]]; then
+  activation_attempted=1
+  if [[ ! -e $SERVICE_LINK ]]; then
+    new_link=1
+    ln -sfn "$INSTALL_DIR/systemd/jupyterhub.service" "$SERVICE_LINK"
+  fi
+  systemctl daemon-reload
+  systemctl enable --now jupyterhub
+  # Verify the HTTP route; a process may exit just after systemctl start succeeds.
+  ready=0
+  for _ in {1..30}; do
+    if systemctl is-active --quiet jupyterhub &&
+       [[ $(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "$url") == 200 ]]; then ready=1; break; fi
+    sleep 1
+  done
+  (( ready )) || fail "Hub の疎通確認に失敗しました: $url"
+  if (( hub_change )); then hub_settings_hash > "$marker"; fi
+  echo "JupyterHub 起動確認済み: $url"
+fi
 trap - EXIT HUP INT TERM
-echo "JupyterHub 起動確認済み: $url"
-if (( web )); then LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
+if (( web )); then LAB_SERVER_CONFIG="$config" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
 bash scripts/setup-access.sh "$backup"
 echo "セットアップ完了。今回の設定・バックアップ: $backup"

@@ -45,6 +45,12 @@ cd /src
 install -d /etc/lab-server
 printf 'MANAGE_WEB=no\nMANAGE_SLURM=no\n' >/etc/lab-server/setup.conf
 setup() { printf 'y\n' | ./setup.sh --local; }
+# Start without Hub, then enable it and follow the standard upgrade path.
+echo MANAGE_HUB=no >> /etc/lab-server/setup.conf
+setup >/root/standalone.log
+test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
+test ! -e /opt/lab-server/requirements.txt && test -e /opt/lab-server/config/lab-server.toml
+sed -i '/^MANAGE_HUB=no$/d' /etc/lab-server/setup.conf
 setup > /root/install.log 2>&1 || { cat /root/install.log /root/hub.log; exit 1; }
 db=/opt/lab-server/state/jupyterhub.sqlite
 test -s "$db"
