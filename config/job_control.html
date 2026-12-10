@@ -1,0 +1,9 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ジョブ {{ job_id }} の操作</title><style>body{font:1rem/1.7 system-ui;max-width:42rem;margin:6vh auto;padding:1rem}input,button{font:inherit;padding:.35rem .6rem}button{cursor:pointer}form{margin:2rem 0}label{display:block;margin:.8rem 0}</style>
+<a href="/hub/status/">Slurm-web に戻る</a><h1>ジョブ {{ job_id }}</h1>
+<p>{{ name }} · {{ owner }} · {{ state }}</p>
+<form method="post"><input type="hidden" name="_xsrf" value="{{ xsrf }}"><input type="hidden" name="stamp" value="{{ stamp }}">
+<label>自分の Linux パスワード <input type="password" name="password" required autocomplete="current-password"></label>
+{% if rename %}<label>新しいジョブ名 <input name="name" value="{{ name }}" maxlength="80"></label>
+<button name="action" value="rename">名前を変更</button>{% end %}
+<p>キャンセルすると、このジョブの計算または待機が終了します。</p><button name="action" value="cancel">ジョブ {{ job_id }} をキャンセル</button></form></html>

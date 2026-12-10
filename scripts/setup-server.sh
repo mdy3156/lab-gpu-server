@@ -2,6 +2,7 @@
 # Root stage of ./setup.sh. Keep snapshots and candidate files outside the install tree.
 set -euo pipefail
 umask 022
+export DEBIAN_FRONTEND=noninteractive
 INSTALL_DIR=/opt/lab-server
 SERVICE_LINK=/etc/systemd/system/jupyterhub.service
 SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -73,16 +74,43 @@ rc=0
 python3 scripts/migrate-hub-config.py "$current" "$candidate" || rc=$?
 case $rc in 0|2) [[ -f $candidate ]] || fail "設定候補を生成できませんでした。" ;; *) exit "$rc" ;; esac
 if ! cmp -s "$current" "$candidate"; then diff -u "$current" "$candidate" || [[ $? == 1 ]]; fi
-if (( rc == 2 )) || ask "資源配分・管理者などの設定候補をエディタで開きますか？ [y/N]" n; then
-  if ! command -v editor >/dev/null; then apt-get update && apt-get install -y nano; fi
-  editor "$candidate"
+if (( rc == 2 )); then
+  fail "旧設定に個別の移行判断が必要です。$candidate と差分を確認し、$config を更新して再実行してください。"
 fi
 python3 scripts/migrate-hub-config.py "$candidate" "$backup/config-check.toml"
 cmp -s "$candidate" "$backup/config-check.toml" || fail "候補に旧形式の設定が残っています。"
 
+site=/etc/lab-server/setup.conf
+[[ -d /etc/lab-server ]] || install -d -m0755 /etc/lab-server
+[[ ! -L /etc/lab-server && $(stat -c %u /etc/lab-server) == 0 && -z $(find /etc/lab-server -maxdepth 0 -perm /022 -print) ]] ||
+  fail "/etc/lab-server の所有者と書き込み権限を確認してください。"
+if [[ ! -e $site && ! -L $site ]]; then install -m0600 config/setup.conf.example "$site"; fi
+[[ -f $site && ! -L $site && $(stat -c %u "$site") == 0 && -z $(find "$site" -perm /022 -print) ]] ||
+  fail "$site の所有者と書き込み権限を確認してください。"
+echo "セットアップ設定: $site"
+while IFS= read -r line || [[ -n $line ]]; do
+  case "$line" in ''|'#'*) continue ;; esac
+  key=${line%%=*}
+  case "$key" in
+    MANAGE_SLURM|MANAGE_WEB|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    *) fail "$site の不明な項目: $key" ;;
+  esac
+  [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
+  export "$key=${line#*=}"
+done < "$site"
+for key in MANAGE_WEB ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
+  case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
+done
+
 manage_slurm=0
 legacy_slurm=0
-ask "このサーバーの Slurm 設定・会計・利用者登録をセットアップしますか？（外部管理の場合は n） [Y/n]" y && manage_slurm=1
+case ${MANAGE_SLURM:-auto} in
+  auto) if [[ -n ${SLURM_USERS:-} ]] || ! sinfo --noheader >/dev/null 2>&1 ||
+            [[ $(sacctmgr -nP show qos normal format=Name 2>/dev/null || :) != normal ]]; then manage_slurm=1; fi ;;
+  yes) manage_slurm=1 ;;
+  no) ;;
+  *) fail "MANAGE_SLURM は auto/yes/no で指定してください。" ;;
+esac
 if (( manage_slurm )); then
   rc=0
   bash scripts/check-slurm-installation.sh || rc=$?
@@ -98,7 +126,7 @@ else
   [[ $available_qos == normal ]] || fail "既存 Slurm で normal QoS を確認できません。"
 fi
 web=0
-ask "Nginx HTTPS と Slurm-web をセットアップ・更新しますか？ [Y/n]" y && web=1
+[[ ${MANAGE_WEB:-yes} == yes ]] && web=1
 [[ $web == 1 || ! -f /etc/lab-server/web.conf ]] || echo "既存 Web サービスの設定は今回適用しません。"
 
 # Detect administrator edits made directly in the active TOML or EnvironmentFile.
@@ -112,7 +140,7 @@ if ! cmp -s requirements.txt "$INSTALL_DIR/requirements.txt" ||
    [[ ! -x $INSTALL_DIR/venv/bin/jupyterhub ]] ||
    ! command -v curl >/dev/null || ! command -v configurable-http-proxy >/dev/null; then deps=1; fi
 hub_change=$deps
-for file in config/jupyterhub_config.py systemd/jupyterhub.service bin/*; do
+for file in config/*.py config/*.html systemd/jupyterhub.service bin/*; do
   if ! cmp -s "$file" "$INSTALL_DIR/$file"; then hub_change=1; fi
 done
 if ! cmp -s "$candidate" "$config"; then hub_change=1; fi
@@ -126,6 +154,7 @@ check_hub_jobs() {
   [[ -z $active_jobs ]] || fail "旧 Jupyter セッションを終了して再実行してください:
 $active_jobs"
 }
+echo "Slurm 登録: ${SLURM_USERS:-追加なし}  SSH 制限: ${SSH_USERS:-変更なし}  SMTP: ${SMTP_HOST:-変更なし}"
 echo "Hub 更新=$hub_change  Slurm 管理=$manage_slurm  Web 管理=$web（1=有効）"
 ask "更新中の新規ジョブ投入を止め、上記の構成で続けますか？ [y/N]" n || exit 0
 sync_to_install_dir() {

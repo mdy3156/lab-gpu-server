@@ -1,6 +1,6 @@
 # 単一ノード Slurm 導入・移行手順
 
-Ubuntu 単一ノードでは `./setup.sh` で Slurm 管理を選ぶと、配置・会計・登録をまとめて実施できます。本文は個別設定や復元時の参照用です。
+Ubuntu 単一ノードでは `/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）と `SLURM_USERS` を設定して `./setup.sh` を実行すると、配置・会計・登録をまとめて実施できます（実行時の確認は基本的に `y/n` のみです）。本文は個別設定や復元時の参照用です。
 
 対象は Ubuntu の単一ノードです。リポジトリのルートから `bash scripts/check-env.sh` を実行し、Slurm の版、`slurmd -C` の物理コア・スレッド構成と RealMemory、NVIDIA ドライバーと GPU 枚数を確認します。既存運用中は `scontrol show node` と `scontrol show config` の資源・パス・プラグイン設定も保存してください。
 
@@ -15,9 +15,9 @@ Ubuntu 単一ノードでは `./setup.sh` で Slurm 管理を選ぶと、配置�
 
 `/opt/slurm/<version>` の旧 Slurm から Ubuntu パッケージ版への一回限りの移行は、単一ノード・旧パーティション `UP`・旧会計なし・対象パッケージ導入済みが前提です（`apple` 実機での切り替えは未検証）。
 
-`./setup.sh` で Slurm 管理を選ぶとコマンドとユニットを照合し、差分・対象ファイル・旧クラスタ名/ノードを表示します。確認で `y` を選ぶと旧パーティションを `INACTIVE` にし、保留を含む全キューが空であることを再確認後、Hub と旧サービスを停止して旧設定・state/spool・unit/CLI 別名の原本をバックアップ配下の `legacy-slurm/` へ退避します（元の `/opt` や spool は残ります）。
+`/etc/lab-server/setup.conf` で Slurm 管理が有効な状態で `./setup.sh` を実行するとコマンドとユニットを照合し、差分・対象ファイル・旧クラスタ名/ノードを表示します。確認で `y` を選ぶと旧パーティションを `INACTIVE` にし、保留を含む全キューが空であることを再確認後、Hub と旧サービスを停止して旧設定・state/spool・unit/CLI 別名の原本をバックアップ配下の `legacy-slurm/` へ退避します（元の `/opt` や spool は残ります）。
 
-新環境はクラスタ `lab-gpu-server` と実ホスト名でジョブ番号を独立管理し、`--gres=gpu:1` 等の全 GPU 単位を用います（`--gres=mps:…` は廃止）。利用者欄にはジョブを投入する学生・管理者の Linux 名を指定します。
+新環境はクラスタ `lab-gpu-server` と実ホスト名でジョブ番号を独立管理し、`--gres=gpu:1` 等の全 GPU 単位を用います（`--gres=mps:…` は廃止）。`SLURM_USERS` にはジョブを投入する学生・管理者の Linux 名を指定します。
 
 移行後は SSH 再ログインした一般ユーザーで `readlink -f "$(command -v sbatch)"`、`printenv SLURM_CONF`、`sinfo -N -o "%N %P %t %G"`、`squeue` を確認し、`/opt` 旧版を向くユーザーの `PATH` や `SLURM_CONF` を修正してください。
 

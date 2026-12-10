@@ -14,9 +14,9 @@ class SlurmWebStageTest(unittest.TestCase):
                        LAB_SERVER_TLS_CERT="/etc/ssl/test/fullchain.pem",
                        LAB_SERVER_TLS_KEY="/etc/ssl/test/privkey.pem")
             subprocess.run([script, dest], env=env, check=True)
-            self.assertIn("https://lab.example.edu/status", (dest / "gateway.ini").read_text())
+            self.assertIn("https://lab.example.edu/hub/status", (dest / "gateway.ini").read_text())
             vhost = (dest / "lab-slurm-web.conf").read_text()
-            self.assertIn("map $uri $lab_status_realm", vhost)
+            self.assertIn("map $http_authorization $lab_status_bearer", vhost)
             self.assertNotIn("listen ", vhost)
             self.assertNotIn("__LAB_STATUS_ACL__", vhost)
             (dest / "policy.ini").write_text("local policy")

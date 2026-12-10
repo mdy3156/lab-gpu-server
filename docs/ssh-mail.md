@@ -1,6 +1,6 @@
 # SSH ログインの資源制限と Slurm のメール通知
 
-`./setup.sh` で対象学生の Linux ユーザー名を指定すると UID 単位の制限を設定でき、大学確認済みの Postfix SMTP リレー設定も選択できます。手動手順は本文を参照してください。
+`/etc/lab-server/setup.conf` で `ENABLE_SSH`・`SSH_USERS` や `SMTP_HOST`・`SMTP_PORT`・`SMTP_WRAPPER`・`SMTP_SASL` を設定して `./setup.sh` を実行すると、UID 単位の SSH 制限や大学確認済みの Postfix SMTP リレーを適用できます（実行時の確認は基本的に `y/n` のみです）。`SMTP_SASL=yes` を使う場合は、事前に root 所有・`0600` の専用資格ファイル `/etc/postfix/lab-sasl-passwd` に `[host]:port ユーザー名:パスワード` を保存しておきます。手動手順は本文を参照してください。
 
 SSH の資源制限と大学へのメール配送は対象サーバーで検証してください。Slurm の 4 種類の通知は、隔離環境のローカルメールボックスで受信を確認しています。
 
@@ -194,7 +194,7 @@ Postfix 設定の基本方針（大学指定値の確定後に反映）:
 1. **ローカル限定**: `inet_interfaces = loopback-only`
 2. **中継先と TLS 証明書検証**: 大学指定値に基づき `relayhost` および TLS 証明書検証設定（例: `smtp_tls_security_level = verify` または `secure`、`smtp_tls_CAfile` / `smtp_tls_CApath` 等）を `/etc/postfix/main.cf` に設定する
 3. **SASL 認証（大学が要求する場合のみ）**:
-   - 確認後、`smtp_sasl_auth_enable = yes` と `smtp_sasl_password_maps = hash:/etc/postfix/sasl_passwd` を設定する（`postconf -m` で hash 対応を確認）。中継先と同じ `[host]:port` をキーにする。資格情報ファイル（例: `/etc/postfix/sasl_passwd`）を `/etc/postfix` 配下に `root:root`、権限 **`0600`** で作成する
+   - 確認後、`smtp_sasl_auth_enable = yes` と `smtp_sasl_password_maps`（`./setup.sh` 経由では `hash:/etc/postfix/lab-sasl-passwd`、手動構成の例は `hash:/etc/postfix/sasl_passwd`）を設定する（`postconf -m` で hash 対応を確認）。中継先と同じ `[host]:port` をキーにする。資格情報ファイルを `/etc/postfix` 配下に `root:root`、権限 **`0600`** で作成する
    - **資格情報ファイルおよび生成された DB ファイルは Git にコミット不可**（リポジトリ外で管理する）
    - `postmap` 実行後の対応:
      ```bash

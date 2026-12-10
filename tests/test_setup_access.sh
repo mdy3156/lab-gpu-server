@@ -15,15 +15,15 @@ chmod 0755 /root/mock/*
 useradd -m student
 uid=$(id -u student)
 dest=/etc/systemd/system/user-$uid.slice.d/90-lab.conf
-printf 'n\ny\nstudent\ny\nsmtp.example.invalid\n587\nn\nn\ny\n' | /src/scripts/setup-access.sh /root/first
+printf 'y\n' | env SSH_USERS=student SMTP_HOST=smtp.example.invalid SMTP_PORT=587 /src/scripts/setup-access.sh /root/first
 cmp "$dest" /src/systemd/ssh-user-limits.conf
 test "$(postconf -h relayhost)" = '[smtp.example.invalid]:587'
 test "$(postconf -h smtp_tls_security_level)" = secure
 test -s /root/first/access/postfix/main.cf
 # A later run which skips mail leaves the site relay configuration untouched.
-printf 'n\ny\nstudent\nn\n' | /src/scripts/setup-access.sh /root/again
+env SSH_USERS=student /src/scripts/setup-access.sh /root/again
 test ! -e "/root/again/access/user-$uid.conf"
 test "$(postconf -h relayhost)" = '[smtp.example.invalid]:587'
-if printf 'n\ny\nroot\nn\n' | /src/scripts/setup-access.sh /root/refused; then exit 1; fi
+if env SSH_USERS=root /src/scripts/setup-access.sh /root/refused; then exit 1; fi
 test ! -e /etc/systemd/system/user-0.slice.d/90-lab.conf
 CONTAINER

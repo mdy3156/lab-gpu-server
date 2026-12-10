@@ -42,7 +42,9 @@ printf '#!/bin/sh\nexit 0\n' > /root/mock/sinfo
 chmod 755 /root/mock/*
 touch /root/jobs
 cd /src
-setup() { printf 'n\nn\nn\ny\nn\nn\nn\n' | ./setup.sh --local; }
+install -d /etc/lab-server
+printf 'MANAGE_WEB=no\nMANAGE_SLURM=no\n' >/etc/lab-server/setup.conf
+setup() { printf 'y\n' | ./setup.sh --local; }
 setup > /root/install.log 2>&1 || { cat /root/install.log /root/hub.log; exit 1; }
 db=/opt/lab-server/state/jupyterhub.sqlite
 test -s "$db"

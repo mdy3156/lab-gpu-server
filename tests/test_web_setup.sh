@@ -6,7 +6,7 @@ docker run --rm -i -v "$PWD:/src:ro" ubuntu:24.04 bash -se <<'CONTAINER'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends slurmctld gnupg curl ca-certificates python3 openssl nginx >/dev/null
+apt-get install -y --no-install-recommends slurmctld slurm-client munge gnupg curl ca-certificates python3-venv openssl nginx npm >/dev/null
 install -d -m0700 /root/backups
 mkdir -p /mock/services /opt/lab-server
 cp -a /src/{scripts,systemd} /opt/lab-server/
@@ -65,32 +65,71 @@ sed -e s/__LAB_SERVER_NAME__/localhost/g -e s@__LAB_SERVER_TLS_CERT__@/etc/ssl/c
 mkdir -p /etc/nginx/lab-server.d
 sed 's|^location \^~ /status/|location = /status/|' /src/nginx/legacy-status.conf >/etc/nginx/lab-server.d/status.conf
 hub=/etc/nginx/conf.d/lab-server-jupyterhub.conf
-mkdir -p /root/upstream/hub
-echo 'hub upstream' >/root/upstream/hub/health
-python3 -m http.server 8000 --bind 127.0.0.1 --directory /root/upstream >/root/upstream.log 2>&1 &
-printf '%s\n' '' '' '' viewer fixturepass fixturepass | "${setup[@]}"
+# A real PAM user and Hub. The previous password file must not grant access.
+useradd -m student
+useradd -m peer
+useradd -m -G sudo labadmin
+printf '%s\n' peer:fixturepass labadmin:fixturepass | chpasswd
+mkdir -p /etc/slurm
+install -d -o slurm -g slurm /var/lib/slurm/slurmctld
+install -d -o munge -g munge /run/munge
+runuser -u munge -- munged
+cat >/etc/slurm/slurm.conf <<SLURM
+ClusterName=lab-gpu-server
+SlurmctldHost=$(hostname -s)
+SlurmUser=slurm
+StateSaveLocation=/var/lib/slurm/slurmctld
+NodeName=$(hostname -s) CPUs=1 State=UNKNOWN
+PartitionName=all Nodes=ALL Default=YES State=UP
+SLURM
+slurmctld
+echo 'student:fixturepass' | chpasswd
+printf 'old:%s\n' "$(openssl passwd -apr1 fixturepass)" >/etc/nginx/lab-status.htpasswd
+python3 -m venv /root/hub-venv
+/root/hub-venv/bin/pip -q install 'jupyterhub>=5.3,<7'
+npm install -g configurable-http-proxy@4 >/dev/null
+cd /root
+cat >/root/jupyterhub_config.py <<'HUB'
+import sys
+sys.path.insert(0, "/src/config")
+from job_control import LabPAMAuthenticator
+c.JupyterHub.authenticator_class = LabPAMAuthenticator
+c.JupyterHub.tornado_settings = {"lab_hub_job_name": "jupyterhub-singleuser"}
+HUB
+/root/hub-venv/bin/jupyterhub -f /root/jupyterhub_config.py --JupyterHub.bind_url=http://127.0.0.1:8000 --Authenticator.allow_all=True >/root/hub.log 2>&1 &
+for _ in {1..60}; do curl -fsS http://127.0.0.1:8000/hub/health >/dev/null 2>&1 && break; sleep 1; done
+"${setup[@]}" </dev/null
 sha256sum -c /root/existing-tls
-curl -fsS --cacert /etc/ssl/certs/lab.crt https://localhost/hub/health | grep -qx 'hub upstream'
-webcurl=(curl -fsS --cacert /etc/ssl/certs/lab.crt -u viewer:fixturepass)
-base=https://localhost/status
+tls=(curl -sS --cacert /etc/ssl/certs/lab.crt)
+base=https://localhost/hub/status
+[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' https://localhost/status/hardware/) == "$base/hardware/" ]]
+for path in / /api/anonymous /api/clusters /hardware/; do
+    [[ $("${tls[@]}" -u old:fixturepass -o /dev/null -w '%{redirect_url}' "$base$path") == https://localhost/hub/login?next=* ]]
+done
+"${tls[@]}" -fc /root/jar https://localhost/hub/login >/dev/null
+xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
+"${tls[@]}" -b /root/jar -c /root/jar --data-urlencode "_xsrf=$xsrf" --data username=student --data password=fixturepass \
+    https://localhost/hub/login >/dev/null
+webcurl=("${tls[@]}" -f -b /root/jar)
 expect_denied() {
     local code
     for _ in {1..30}; do
-        code=$(curl -sS --cacert /etc/ssl/certs/lab.crt -u viewer:fixturepass -o /dev/null -w '%{http_code}' "$1")
+        code=$(curl -sS --cacert /etc/ssl/certs/lab.crt -b /root/jar -o /dev/null -w '%{http_code}' "$1")
         [[ $code != 403 ]] || return 0
         sleep 0.1
     done
     echo "$1: expected 403, got $code" >&2
     return 1
 }
-"${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; assert json.load(sys.stdin)["API_SERVER"] == "https://localhost/status"'
+"${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; assert json.load(sys.stdin)["API_SERVER"] == "https://localhost/hub/status"'
 "${webcurl[@]}" "$base/lab-gpu-server/jobs" >/root/index
-grep -q 'href="/status/hardware/"' /root/index
+grep -q 'href="/hub/status/hardware/"' /root/index
 asset=$(sed -n 's/.*<script [^>]*src="\([^"]*\)".*/\1/p' /root/index)
-[[ $asset == /status/assets/*.js ]]
+[[ $asset == /hub/status/assets/*.js ]]
 "${webcurl[@]}" "https://localhost$asset" >/root/bundle
-grep -Fq '"/status/config.json"' /root/bundle
+grep -Fq '"/hub/status/config.json"' /root/bundle
 "${webcurl[@]}" "$base/hardware/" | grep -qx 'fixture report'
+/root/hub-venv/bin/python /src/tests/fixtures/web_job_actions.py
 test ! -e /etc/nginx/lab-status-vpn-allow.conf
 # The prior dashboard's extra allowlist remains cumulative with the shared HTTPS rules.
 echo 'allow 127.0.0.2/32;' >/etc/nginx/lab-status-vpn-allow.conf
@@ -104,7 +143,7 @@ echo 'allow 127.0.0.1/32;' >/etc/nginx/lab-status-vpn-allow.conf
 cp "$hub" /root/hub-before-acl
 sed -i '/^    location \/ {/a\        allow 127.0.0.2;\n        deny all;' "$hub"
 printf 'yes\n' | "${setup[@]}"
-for path in /hub/health /status/ /status/api/anonymous /status/hardware/; do
+for path in /hub/health /hub/status/ /hub/status/api/anonymous /hub/status/hardware/; do
     expect_denied "https://localhost$path"
 done
 cp /root/hub-before-acl "$hub"
@@ -113,8 +152,9 @@ sha256sum /etc/nginx/lab-status{.htpasswd,-vpn-allow.conf} /etc/ssl/{certs/lab.c
     /var/lib/slurm-web/jwt.key /etc/slurm-web/gateway.ini /etc/lab-server/web.conf >/root/stable
 "${setup[@]}" </dev/null
 sha256sum -c /root/stable
-LAB_SETUP_HUB_HEALTH_URL=http://127.0.0.1:9001/hub/health "${setup[@]}" </dev/null
-grep -Fq 'proxy_pass http://127.0.0.1:9001;' /etc/nginx/conf.d/lab-server-jupyterhub.conf
+# Same real Hub, with a different upstream address spelling.
+LAB_SETUP_HUB_HEALTH_URL=http://localhost:8000/hub/health "${setup[@]}" </dev/null
+grep -Fq 'proxy_pass http://localhost:8000;' /etc/nginx/conf.d/lab-server-jupyterhub.conf
 "${setup[@]}" </dev/null
 echo '# site customization' >> /etc/nginx/conf.d/lab-server-jupyterhub.conf
 "${setup[@]}" </dev/null
@@ -135,4 +175,6 @@ sha256sum -c /root/stable
 grep -q '^map ' /etc/nginx/conf.d/lab-slurm-web.conf
 if grep -R -q 'listen 8443' /etc/nginx/conf.d; then exit 1; fi
 systemctl is-active --quiet lab-slurm-web-gateway.service
+"${webcurl[@]}" -c /root/jar https://localhost/hub/logout >/dev/null
+[[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$base/hardware/") == 302 ]]
 CONTAINER

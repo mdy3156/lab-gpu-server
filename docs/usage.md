@@ -7,7 +7,7 @@
 - **JupyterHub**: ブラウザから **HTTPS** でアクセスし、各自の **Linux アカウント（PAM 認証）** でログインします。
 - **大学 VPN**: 学外から接続する場合は、事前に大学 VPN に接続してください。
 - **SSH**: JupyterHub と**同じ Linux アカウント**で SSH ログインし、コード・スクリプトの編集や Slurm 標準コマンドを実行できます。
-- **利用状況**: 大学 VPN 内で `https://サーバー名/status/` を開き、配布された閲覧用アカウントでログインします。Slurm-web の **Jobs** で待機・実行中のジョブを、**Resources** でノードの割り当てを確認できます。GPU の実使用率・VRAM や直近の履歴は **Hardware usage and job history** から開きます。
+- **利用状況**: 大学 VPN 内で `https://サーバー名/hub/status/`（旧 `/status/` 以下からも転送されます）を開きます。JupyterHub に許可された各自の Linux アカウント（PAM 認証）のログイン画面・セッションを共有するため、専用の閲覧用アカウントは不要です。JupyterHub からログアウトすると再ログインが必要になります。Slurm-web の **Jobs** で待機・実行中のジョブを、**Resources** でノードの割り当てを確認できます。閲覧は全員共通で、Job 詳細の「ジョブを操作」から全員が本人所有のジョブをキャンセルでき、待機中（`PENDING`）はジョブ名も変更できます（Hub ジョブ名は保護され、PID 操作はありません）。操作時の確認ページでは現在の利用者の Linux パスワードを再確認します。Linux の `sudo` グループまたは設定済みの Hub `admin_users` は他のユーザーのジョブにも同じ操作が可能です。CPU・RAM・GPU の割り当てと実使用率・VRAM、ローカルファイルシステムの容量、非回転物理デバイスの取得可能な I/O 稼働時間率（約 1 分ごとにバー表示）や直近 7 日の履歴は **Hardware usage and job history**（`https://サーバー名/hub/status/hardware/`）から開きます。なお、Slurm ジョブの投入・実行には別途 Slurm のユーザー関連付けが必要です。
 
 ## 2. JupyterHub の利用
 

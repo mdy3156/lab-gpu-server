@@ -53,31 +53,32 @@ cat > /root/mock/scontrol <<'MOCK'
 if [[ "$1 $2" == "show node" ]]; then echo "NodeName=$(hostname -s) State=IDLE CfgTRES=gres/gpu=3"; else exec /usr/bin/scontrol "$@"; fi
 MOCK
 chmod 0755 /root/mock/*
+export SLURM_USERS=student
 useradd -m student
 install -d -m0700 /root/{broken,first,again,busy,update}
 touch /root/mock/fail-slurmdbd
-if printf 'student\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/broken; then exit 1; fi
+if printf 'y\n' | scripts/setup-slurm.sh config/lab-server.toml /root/broken; then exit 1; fi
 test ! -f /etc/slurm/slurm.conf
 test ! -f /etc/slurm/slurmdbd.conf
 test -z "$(ls -A /root/services)"
 rm /root/mock/fail-slurmdbd
-printf 'student\ny\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/first
+printf 'y\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/first
 sacctmgr -nP show assoc user=student format=Cluster,Account,User | grep -qxF 'lab-gpu-server|lab|student'
 cp /root/service-actions /root/actions-before-repeat
-printf 'student\n' | scripts/setup-slurm.sh config/lab-server.toml /root/again
+printf '' | scripts/setup-slurm.sh config/lab-server.toml /root/again
 cmp /root/service-actions /root/actions-before-repeat
 test ! -s /root/again/slurm-changes.sacctmgr
 test ! -e /root/again/slurm-accounting.sql
 su -s /bin/bash - student -c 'sbatch --hold --wrap=true'
 echo '# local operator change' >> /etc/slurm/slurm.conf
-if printf '\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/busy; then exit 1; fi
+if printf 'y\n' | scripts/setup-slurm.sh config/lab-server.toml /root/busy; then exit 1; fi
 grep -qxF '# local operator change' /etc/slurm/slurm.conf
 cmp /root/service-actions /root/actions-before-repeat
 scancel -u student
 sleep 1
 sacctmgr -i modify qos where name=normal set Priority=99
 cp -p /etc/slurm/slurm.conf /root/prior.conf
-if printf '\ny\nn\n' | scripts/setup-slurm.sh config/lab-server.toml /root/update; then exit 1; fi
+if printf 'y\nn\n' | scripts/setup-slurm.sh config/lab-server.toml /root/update; then exit 1; fi
 cmp /root/prior.conf /etc/slurm/slurm.conf
 scontrol ping | grep -F 'is UP'
 scontrol show partition -o | grep -F 'State=UP'

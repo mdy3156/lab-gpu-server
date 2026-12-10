@@ -57,7 +57,7 @@ if (( ${#packages[@]} )); then
     if active slurmctld; then empty_queue; fi
     echo "追加するパッケージ: ${packages[*]}"
     if [[ ! -x /usr/bin/mail && ! -x /usr/sbin/sendmail ]]; then
-        echo "メール配送も初回導入です。Postfix の質問では Local only を選択してください。大学リレーは後で設定できます。"
+        echo "メール配送の初期設定はローカルのみです。"
     fi
     confirm "apt の変更内容を確認して導入しますか?"
     apt-get update
@@ -65,7 +65,10 @@ if (( ${#packages[@]} )); then
     if grep -E '^Inst (slurm|libslurm|munge|mariadb|mysql)[^ ]* \[' "$backup/slurm-apt-plan"; then
         die "既存デーモンのパッケージ更新が必要です。メンテナンス時に版の移行を確認してください。"
     fi
-    apt-get --no-remove --no-upgrade install "${packages[@]}"
+    if [[ ! -x /usr/sbin/sendmail ]] && ! dpkg-query -W -f='${db:Status-Status}' postfix 2>/dev/null | grep -qx installed; then
+        echo 'postfix postfix/main_mailer_type select Local only' | debconf-set-selections
+    fi
+    DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --no-upgrade install "${packages[@]}"
 fi
 LAB_SERVER_CONFIG=$1 python3 "$root/scripts/generate-slurm-config-single-node.py" "$candidate"
 
@@ -162,8 +165,8 @@ done
 account=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["slurm"].get("account") or "lab")' "$1")
 [[ "$account" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Slurm アカウント名を確認してください。"
 echo "クラスタ=$cluster, 会計 DB=$db, Slurm アカウント=$account, 候補=$candidate, バックアップ=$backup"
-echo "会計を新設する場合は、JupyterHub と SSH を使う研究室の Linux ユーザーを登録してください。"
-read -r -p "Slurm に追加する既存 Linux ユーザー名（空白区切り、追加なしは Enter）: " -a users
+echo "Slurm に追加する Linux ユーザー: ${SLURM_USERS:-追加なし}（/etc/lab-server/setup.conf）"
+read -r -a users <<< "${SLURM_USERS:-}"
 for user in "${users[@]}"; do
     [[ "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$ ]] || die "ユーザー名が無効です: $user"
     id "$user" >/dev/null || die "Linux ユーザーが無効です: $user"

@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import xml.etree.ElementTree as ET
 
 
@@ -61,8 +60,7 @@ def job_indices(node):
     return ranges
 
 
-def main():
-    nodes = sys.stdin.read().splitlines()[1:]  # skip sinfo column headings
+def measurements(nodes):
     cards = ET.fromstring(subprocess.check_output(["nvidia-smi", "-q", "-x"])).findall("gpu")
     if not cards:
         raise ValueError("nvidia-smi returned no GPUs")
@@ -74,17 +72,6 @@ def main():
         lines = []
     full_gpus = len(cards) == 3 and all(card.findtext("mig_mode/current_mig") != "Enabled" for card in cards)
     mapping = device_map(lines, nodes, set(minors)) if full_gpus else {}
-    if not mapping:
-        print("Unknown GPU mapping; check active GRES device order with slurmd -G.")
-    print("IDX  Slurm        Device          GPU use    VRAM used / total        Model and UUID")
     for minor, gpu in zip(minors, cards):
         idx, allocation = mapping.get(minor, ("?", "unknown"))
-        usage = gpu.findtext("utilization/gpu_util", "N/A")
-        memory = f'{gpu.findtext("fb_memory_usage/used", "N/A")} / {gpu.findtext("fb_memory_usage/total", "N/A")}'
-        device = f"/dev/nvidia{minor}" if minor >= 0 else "unknown"
-        print(f'{idx!s:3}  {allocation:11}  {device:14}  {usage:9}  {memory:23}  '
-              f'{gpu.findtext("product_name", "N/A")}  {gpu.findtext("uuid", "N/A")}')
-
-
-if __name__ == "__main__":
-    main()
+        yield idx, allocation, minor, gpu

@@ -1,8 +1,3 @@
-# Only read APIs which validate a gateway-issued JWT may omit HTTP Basic auth.
-map $uri $lab_status_realm {
-    default "Lab GPU status";
-    ~^/status/api/(clusters|users|agents/[A-Za-z0-9_-]+/(stats|jobs|nodes|partitions|qos|accounts|job/[0-9]+|node/[A-Za-z0-9_.-]+))$ off;
-}
 map $http_authorization $lab_status_bearer {
     default "";
     "~*^Bearer " $http_authorization;

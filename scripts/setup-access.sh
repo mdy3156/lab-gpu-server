@@ -13,21 +13,17 @@ ask() {
   case ${reply:-n} in [yY]|[yY][eE][sS]) return 0 ;; [nN]|[nN][oO]) return 1 ;; *) echo "y または n を指定してください。" >&2; exit 1 ;; esac
 }
 
-if ! command -v sshd >/dev/null; then
-  if ask "VPN の接続制限を確認して OpenSSH server を導入しますか？"; then
-    apt-get install -y openssh-server
-    systemctl enable --now ssh
-  fi
-elif ! systemctl is-active --quiet ssh.socket && ! systemctl is-active --quiet ssh.service; then
-  if ask "停止中の OpenSSH サービスを起動しますか？"; then systemctl enable --now ssh; fi
+if [[ ${ENABLE_SSH:-no} == yes ]]; then
+  if ! command -v sshd >/dev/null; then apt-get install -y openssh-server; fi
+  if ! systemctl is-active --quiet ssh.socket && ! systemctl is-active --quiet ssh.service; then systemctl enable --now ssh; fi
 fi
 
-if ask "SSH ログイン時の CPU・RAM・GPU 制限を学生アカウントに適用しますか？"; then
+if [[ -n ${SSH_USERS:-} ]]; then
   [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || { echo "cgroup v2 を確認してください。" >&2; exit 1; }
   cat systemd/ssh-user-limits.conf
   sshd_config=$(sshd -T)
   grep -qx 'usepam yes' <<<"$sshd_config" || { echo "sshd の UsePAM を確認してください。" >&2; exit 1; }
-  read -r -p "この制限を適用する Linux ユーザー名（空白区切り）: " -a users
+  read -r -a users <<< "$SSH_USERS"
   (( ${#users[@]} )) || { echo "対象の学生アカウントを入力してください。" >&2; exit 1; }
   uid_min=$(awk '$1=="UID_MIN" { print $2; exit }' /etc/login.defs)
   for user in "${users[@]}"; do
@@ -56,19 +52,36 @@ if ask "SSH ログイン時の CPU・RAM・GPU 制限を学生アカウントに
   echo "次の SSH ログインで scripts/check-slurm-gpu-isolation.sh を実行して制限を確認してください。"
 fi
 
-if ! ask "大学が指定した SMTP リレーでこのホストの Postfix を構成しますか？"; then exit 0; fi
+[[ -n ${SMTP_HOST:-} ]] || exit 0
 if [[ -x /usr/sbin/sendmail ]] && ! command -v postconf >/dev/null; then
   echo "既存 MTA を保持します。配送設定はその MTA の管理方法に従ってください。"
   exit 0
 fi
-read -r -p "リレー先のホスト名: " host
-read -r -p "大学指定のポート番号: " port
+host=$SMTP_HOST
+port=${SMTP_PORT:-}
 [[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ &&
    $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || { echo "SMTP 接続先が不正です。" >&2; exit 1; }
-wrapper=no
-if ask "接続時から TLS を使いますか？（STARTTLS の場合は n）"; then wrapper=yes; fi
-sasl=no
-if ask "大学の SMTP サーバーは SASL 認証を要求しますか？"; then sasl=yes; fi
+wrapper=${SMTP_WRAPPER:-no}
+sasl=${SMTP_SASL:-no}
+map=/etc/postfix/lab-sasl-passwd
+if [[ $sasl == yes && ( ! -s $map || $(stat -c '%u:%a' "$map") != 0:600 ) ]]; then
+  echo "$map に [$host]:$port ユーザー名:パスワード を root 所有・0600 で保存してください。" >&2
+  exit 1
+fi
+desired=("inet_interfaces = loopback-only" "relayhost = [$host]:$port"
+         "smtp_tls_security_level = secure" "smtp_tls_CApath = /etc/ssl/certs"
+         "smtp_tls_wrappermode = $wrapper" "smtp_sasl_auth_enable = $sasl")
+if [[ $sasl == yes ]]; then
+  desired+=("smtp_sasl_password_maps = hash:$map" "smtp_sasl_tls_security_options = noanonymous")
+fi
+if command -v postconf >/dev/null && systemctl is-active --quiet postfix &&
+   [[ $sasl != yes || ( -s $map.db && ! $map -nt $map.db ) ]]; then
+  matched=1
+  for setting in "${desired[@]}"; do
+    [[ $(postconf -h "${setting%% *}") == "${setting#* = }" ]] || matched=0
+  done
+  (( ! matched )) || exit 0
+fi
 echo "ローカルのみでメールを受け付け、[$host]:$port への TLS 配送を設定します。"
 ask "このホストの既存の配送設定をバックアップして適用しますか？" || exit 0
 if [[ -d /etc/postfix ]]; then cp -a /etc/postfix "$backup/postfix"; fi
@@ -76,7 +89,6 @@ apt-get install -y postfix bsd-mailx ca-certificates
 if [[ $sasl == yes ]]; then apt-get install -y libsasl2-modules; fi
 # Snapshot package defaults on a new host as well as existing site settings.
 cp -a /etc/postfix "$backup/pre-relay"
-map=/etc/postfix/lab-sasl-passwd
 restore() {
   local rc=$?
   if (( rc )); then
@@ -92,18 +104,11 @@ trap restore EXIT
 trap 'exit 1' HUP INT TERM
 if [[ $sasl == yes ]]; then
   umask 077
-  touch "$map"; chmod 0600 "$map"
-  echo "次のキーに対応する資格情報をエディタで設定してください: [$host]:$port ユーザー名:パスワード"
-  if ! command -v editor >/dev/null; then apt-get install -y nano; fi
-  editor "$map"
   postmap "hash:$map"
   chmod 0600 "$map.db"
   postmap -q "[$host]:$port" "hash:$map" >/dev/null
-  postconf -e "smtp_sasl_password_maps = hash:$map" 'smtp_sasl_tls_security_options = noanonymous'
 fi
-postconf -e 'inet_interfaces = loopback-only' "relayhost = [$host]:$port" \
-  'smtp_tls_security_level = secure' 'smtp_tls_CApath = /etc/ssl/certs' \
-  "smtp_tls_wrappermode = $wrapper" "smtp_sasl_auth_enable = $sasl"
+postconf -e "${desired[@]}"
 postfix check
 systemctl restart postfix
 echo "SMTP リレーを設定しました。個人の宛先は ~/.slurm/defaults に保存します。"

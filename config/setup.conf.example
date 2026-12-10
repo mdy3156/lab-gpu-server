@@ -1,0 +1,16 @@
+# Installed once in /etc/lab-server/setup.conf. Use literal values without shell quotes.
+# auto keeps a working Slurm installation with normal QoS; yes also manages associations.
+MANAGE_SLURM=auto
+MANAGE_WEB=yes
+SLURM_USERS=
+SSH_USERS=
+ENABLE_SSH=no
+# Empty values reuse the existing web settings / Nginx vhost and TLS paths.
+LAB_SERVER_NAME=
+LAB_SERVER_TLS_CERT=
+LAB_SERVER_TLS_KEY=
+# Leave blank until the university confirms its relay configuration.
+SMTP_HOST=
+SMTP_PORT=
+SMTP_WRAPPER=no
+SMTP_SASL=no

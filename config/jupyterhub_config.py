@@ -1,5 +1,6 @@
 import os
 import shlex
+import sys
 import tomllib
 from pathlib import Path
 
@@ -59,6 +60,11 @@ for key in ("bind_url", "hub_bind_url", "hub_connect_url"):
 c.JupyterHub.cookie_secret_file = str(BASE_DIR / "state/jupyterhub_cookie_secret")
 c.JupyterHub.db_url = f"sqlite:///{BASE_DIR}/state/jupyterhub.sqlite"
 c.JupyterHub.authenticator_class = hub["authenticator_class"]
+if hub["authenticator_class"] in ("jupyterhub.auth.PAMAuthenticator", "pam"):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from job_control import LabPAMAuthenticator
+    c.JupyterHub.authenticator_class = LabPAMAuthenticator
+    c.JupyterHub.tornado_settings = {"lab_hub_job_name": slurm["job_name"]}
 c.Authenticator.allow_all = hub["allow_all"]
 c.Authenticator.admin_users = set(hub["admin_users"])
 

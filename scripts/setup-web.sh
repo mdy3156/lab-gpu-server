@@ -32,7 +32,6 @@ backup=$(mktemp -d "$backup_root/web/run.XXXXXXXX")
 work=$backup/candidate
 site=/etc/lab-server/web.conf
 hashes=/etc/lab-server/web.sha256
-passwd_file=/etc/nginx/lab-status.htpasswd
 hub=/etc/nginx/conf.d/lab-server-jupyterhub.conf
 source_file=/etc/apt/sources.list.d/rackslab.sources
 keyring=/usr/share/keyrings/rackslab.gpg
@@ -44,12 +43,13 @@ echo "Web backup and candidates: $backup"
 # Plain values, never evaluated as shell input.
 if [[ -e $site ]]; then
   mapfile -t settings < "$site"
-  [[ ${#settings[@]} == 3 ]] || die "Expected hostname, TLS certificate and TLS key on separate lines in $site"
+  [[ ${#settings[@]} == 3 || ( ${#settings[@]} == 4 && ${settings[3]} == hub-job-control-v1 ) ]] ||
+    die "Unknown web settings in $site"
   LAB_SERVER_NAME=${LAB_SERVER_NAME:-${settings[0]}}
   LAB_SERVER_TLS_CERT=${LAB_SERVER_TLS_CERT:-${settings[1]}}
   LAB_SERVER_TLS_KEY=${LAB_SERVER_TLS_KEY:-${settings[2]}}
 else
-  # Use a single literal directive from a pre-existing lab vhost as a prompt default.
+  # Use a single literal directive from a pre-existing lab vhost as a default.
   existing() {
     local value=
     if [[ -f $hub ]]; then
@@ -58,13 +58,14 @@ else
     if [[ -z $value || $value == _ ]]; then value=$2; fi
     printf '%s' "$value"
   }
-  if [[ -z ${LAB_SERVER_NAME:-} ]]; then ask "HTTPS サーバーのホスト名" "$(existing server_name "$(hostname -f)")"; LAB_SERVER_NAME=$REPLY; fi
-  if [[ -z ${LAB_SERVER_TLS_CERT:-} ]]; then ask "TLS 証明書の絶対パス" "$(existing ssl_certificate /etc/ssl/certs/lab-server.crt)"; LAB_SERVER_TLS_CERT=$REPLY; fi
-  if [[ -z ${LAB_SERVER_TLS_KEY:-} ]]; then ask "TLS 秘密鍵の絶対パス" "$(existing ssl_certificate_key /etc/ssl/private/lab-server.key)"; LAB_SERVER_TLS_KEY=$REPLY; fi
+  LAB_SERVER_NAME=${LAB_SERVER_NAME:-$(existing server_name "$(hostname -f)")}
+  LAB_SERVER_TLS_CERT=${LAB_SERVER_TLS_CERT:-$(existing ssl_certificate /etc/ssl/certs/lab-server.crt)}
+  LAB_SERVER_TLS_KEY=${LAB_SERVER_TLS_KEY:-$(existing ssl_certificate_key /etc/ssl/private/lab-server.key)}
 fi
+echo "HTTPS: $LAB_SERVER_NAME  証明書: $LAB_SERVER_TLS_CERT  秘密鍵: $LAB_SERVER_TLS_KEY"
 export LAB_SERVER_NAME LAB_SERVER_TLS_CERT LAB_SERVER_TLS_KEY
 bash "$root/scripts/stage-slurm-web.sh" "$work"
-printf '%s\n' "$LAB_SERVER_NAME" "$LAB_SERVER_TLS_CERT" "$LAB_SERVER_TLS_KEY" > "$work/web.conf"
+printf '%s\n' "$LAB_SERVER_NAME" "$LAB_SERVER_TLS_CERT" "$LAB_SERVER_TLS_KEY" hub-job-control-v1 > "$work/web.conf"
 # Match the Hub endpoint that the parent verified, including site-specific ports.
 health_url=${LAB_SETUP_HUB_HEALTH_URL:-http://127.0.0.1:8000/hub/health}
 origin_pattern='^(https?://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]+)?)/'
@@ -73,11 +74,8 @@ upstream=${BASH_REMATCH[1]}
 sed -e "s|__LAB_SERVER_NAME__|$LAB_SERVER_NAME|g" -e "s|__LAB_SERVER_TLS_CERT__|$LAB_SERVER_TLS_CERT|g" \
     -e "s|__LAB_SERVER_TLS_KEY__|$LAB_SERVER_TLS_KEY|g" -e "s|proxy_pass http://127.0.0.1:8000;|proxy_pass $upstream;|" "$root/nginx/jupyterhub.conf" > "$work/hub.conf"
 
-if [[ ! -e $passwd_file ]]; then
-  ask "最初のダッシュボード閲覧者（Basic 認証のユーザー名）" ""
-  viewer=$REPLY
-  [[ $viewer =~ ^[a-zA-Z0-9_.-]+$ && $viewer != -* ]] || die "Invalid viewer name"
-fi
+sed "s|__LAB_HUB_UPSTREAM__|$upstream|" "$root/nginx/status.conf" > "$work/status.conf"
+
 if [[ ! -f $LAB_SERVER_TLS_KEY || ! -f $LAB_SERVER_TLS_CERT ]]; then
   [[ ! -e $LAB_SERVER_TLS_KEY && ! -L $LAB_SERVER_TLS_KEY && ! -e $LAB_SERVER_TLS_CERT && ! -L $LAB_SERVER_TLS_CERT ]] ||
     die "Incomplete certificate/key pair. Restore the missing file first."
@@ -157,7 +155,7 @@ restore() {
     systemctl unmask --runtime "$unit" >/dev/null
     systemctl disable "$unit" >/dev/null 2>&1
   done
-  rm -f -- "$work/site.key" "$work/viewers"
+  rm -f -- "$work/site.key"
   flock -u 9
   exit "$result"
 }
@@ -192,7 +190,7 @@ for pair in slurm-web-agent:slurm-web-agent slurm-web-gateway:slurm-web-gateway 
   fi
 done
 packages=("slurmrestd=$slurm_version" slurm-web-agent=4.2.0-2.ubuntu2404 slurm-web-gateway=4.2.0-2.ubuntu2404
-          uwsgi-core uwsgi-plugin-python3 apache2-utils aha sysstat nginx)
+          uwsgi-core uwsgi-plugin-python3 sysstat nginx patch)
 if ! command -v npm >/dev/null; then packages+=(npm); fi
 for package in "${packages[@]}"; do
   installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "${package%=*}" 2>/dev/null || :)
@@ -214,10 +212,6 @@ case $(getent passwd lab-status | cut -d: -f7) in
   *) die "lab-status already exists with a login shell. Review the service identity before deployment.";;
 esac
 bash "$root/scripts/build-slurm-web-ui.sh"
-if [[ ! -e $passwd_file ]]; then
-  htpasswd -Bc "$work/viewers" "$viewer"
-  put "$work/viewers" "$passwd_file" 0640 www-data
-fi
 if [[ -f $work/site.crt ]]; then
   put "$work/site.key" "$LAB_SERVER_TLS_KEY" 0600
   put "$work/site.crt" "$LAB_SERVER_TLS_CERT" 0644
@@ -246,9 +240,9 @@ else
   grep -Eq '^[[:space:]]*include[[:space:]]+/etc/nginx/lab-server.d/\*\.conf;' "$hub" ||
     die "Preserved customized $hub. Merge the status include in the Hub HTTPS location before retrying."
   if ! cmp -s <(sed -E '/^[[:space:]]*(#.*)?$/d' "$hub") <(sed -E '/^[[:space:]]*(#.*)?$/d' "$work/hub.conf"); then
-    echo "カスタム HTTPS 設定: $hub。/status/ でも Hub と同じ接続元制限を受けるか確認してください。"
+    echo "カスタム HTTPS 設定: $hub。/hub/status/ でも Hub と同じ接続元制限を受けるか確認してください。"
     echo "location / 専用のルールはその内側の include へ統合し、既存の外部認証・Basic 認証の適用範囲も確認してください。"
-    ask "/status/ に必要なアクセス制限を統合しましたか？（yes/no）" no
+    ask "/hub/status/ に必要なアクセス制限を統合しましたか？（yes/no）" no
     [[ $REPLY == yes ]] || die "カスタム vhost を維持しました。統合後に再実行してください。"
   fi
   own_hub=0
@@ -270,9 +264,9 @@ if [[ -f $status_snippet && ! -L $status_snippet ]] &&
    { cmp -s "$root/nginx/legacy-status.conf" "$status_snippet" ||
      sed 's|^location \^~ /status/|location = /status/|' "$root/nginx/legacy-status.conf" | cmp -s - "$status_snippet"; }; then
   save_file "$status_snippet"
-  install -m0644 "$root/nginx/status.conf" "$status_snippet"
+  install -m0644 "$work/status.conf" "$status_snippet"
 fi
-for spec in "$root/nginx/status.conf:/etc/nginx/lab-server.d/status.conf" "$work/lab-slurm-web.conf:/etc/nginx/conf.d/lab-slurm-web.conf"; do
+for spec in "$work/status.conf:/etc/nginx/lab-server.d/status.conf" "$work/lab-slurm-web.conf:/etc/nginx/conf.d/lab-slurm-web.conf"; do
   put "${spec%:*}" "${spec#*:}" 0644
   managed+=("${spec#*:}")
 done
@@ -290,7 +284,6 @@ done
 report=$(nginx -t 2>&1) || die "$report"
 [[ $report != *"conflicting server name"* ]] || die "$report"
 getent passwd slurm-web >/dev/null || die "Missing Slurm-web package service account"
-runuser -u www-data -- test -r "$passwd_file" || die "Nginx cannot read $passwd_file"
 systemctl daemon-reload
 for unit in "${units[@]}" nginx.service; do
   active=$(systemctl is-active "$unit" || :)
@@ -311,9 +304,9 @@ cluster=$(sed -n 's/^cluster=//p' /etc/slurm-web/agent.ini)
 portal_status() {
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/config.json |
     python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["API_SERVER"] != sys.argv[1])' \
-      "https://$LAB_SERVER_NAME/status" || return 1
+      "https://$LAB_SERVER_NAME/hub/status" || return 1
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/ |
-    grep -Fq 'src="/status/assets/' || return 1
+    grep -Fq 'src="/hub/status/assets/' || return 1
   curl --noproxy '*' -fsS --max-time 4 --unix-socket "$gateway_socket" http://localhost/api/anonymous |
     python3 -c 'import json, sys; print("header = \"Authorization: Bearer " + json.load(sys.stdin)["token"] + "\"")' |
     curl --config - --noproxy '*' -fsS --max-time 8 --unix-socket "$gateway_socket" \
@@ -333,8 +326,8 @@ systemctl reload-or-restart nginx
 # A successful TLS handshake and access control are required before declaring success.
 for attempt in {1..10}; do
   if status=$(curl --noproxy '*' -sS --max-time 4 --cacert "$LAB_SERVER_TLS_CERT" \
-      --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code}' "https://$LAB_SERVER_NAME/status/api/anonymous") &&
-     [[ $status == 401 || $status == 403 ]] && grep -iq '^X-Lab-Dashboard: Slurm-web[[:space:]]*$' "$work/response.headers"; then
+      --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code}' "https://$LAB_SERVER_NAME/hub/status/api/anonymous") &&
+     [[ $status == 302 || $status == 403 ]] && grep -iq '^X-Lab-Dashboard: Slurm-web[[:space:]]*$' "$work/response.headers"; then
     break
   fi
   (( attempt < 10 )) || die "Expected the protected Slurm-web route on HTTPS 443; received $status. Check $hub and its includes."
@@ -345,4 +338,4 @@ save_file "$site"; save_file "$hashes"
 install -m0600 "$work/web.conf" "$site"
 sha256sum -- "${managed[@]}" > "$work/web.sha256"
 install -m0600 "$work/web.sha256" "$hashes"
-echo "Slurm-web is ready at https://$LAB_SERVER_NAME/status/"
+echo "Slurm-web is ready at https://$LAB_SERVER_NAME/hub/status/"
