@@ -23,6 +23,10 @@ case $1 in
     ./venv/bin/jupyterhub -f config/jupyterhub_config.py </dev/null >> /root/hub.log 2>&1 9>&- &
     echo $! > /run/fixture-hub ;;
   stop)
+    if [[ -e /root/edit-during-stop ]]; then
+      echo '# concurrent operator change' >> /opt/lab-server/config/lab-server.toml
+      rm /root/edit-during-stop
+    fi
     if [[ -e /run/fixture-hub ]]; then
       pid=$(cat /run/fixture-hub)
       kill "$pid" || :
@@ -59,6 +63,14 @@ secret=$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)
 setup > /root/repeat.log
 grep -q 'Hub 更新=0' /root/repeat.log
 test "$pid" = "$(cat /run/fixture-hub)"
+# Change a dependency to trigger an update, then edit the reviewed configuration
+# during the stop. The previous Hub must restart with the operator's edit intact.
+echo '# trigger update' >> /opt/lab-server/requirements.txt
+touch /root/edit-during-stop
+if setup >/root/concurrent.log 2>&1; then exit 1; fi
+grep -q 'Hub の設定が確認中に変更' /root/concurrent.log
+grep -qxF '# concurrent operator change' /opt/lab-server/config/lab-server.toml
+pid=$(cat /run/fixture-hub)
 # An update with an active session must leave the live process alone.
 echo '# local setting' >> /opt/lab-server/config/lab-server.toml
 echo '123 tester RUNNING' >/root/jobs

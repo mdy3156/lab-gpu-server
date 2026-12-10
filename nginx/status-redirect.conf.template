@@ -1,0 +1,5 @@
+# The Hub origin never serves dashboard content or proxies dashboard cookies.
+location = /status { return 302 https://__LAB_SERVER_NAME__:8443/status/$is_args$args; }
+location ^~ /status/ { return 302 https://__LAB_SERVER_NAME__:8443$request_uri; }
+location = /hub/status { return 302 https://__LAB_SERVER_NAME__:8443/status/$is_args$args; }
+location ^~ /hub/status/ { rewrite ^/hub(/status/.*)$ https://__LAB_SERVER_NAME__:8443$1 redirect; }

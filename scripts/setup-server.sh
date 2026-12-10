@@ -34,6 +34,10 @@ install -d -m 0700 /var/backups/lab-server
 backup=$(mktemp -d "/var/backups/lab-server/$(date +%Y%m%d-%H%M%S).XXXXXX")
 echo "セットアップのバックアップ・設定候補: $backup"
 env_file="$INSTALL_DIR/config/jupyterhub.env"
+config_digest() {
+  if [[ -e $1 || -L $1 ]]; then sha256sum -- "$1"; else echo absent; fi
+}
+reviewed_env=$(config_digest "$env_file")
 # Let systemd interpret quotes and escapes in its own EnvironmentFile.
 paths=$(systemd-run --quiet --wait --pipe --collect -p "EnvironmentFile=-$env_file" \
   /usr/bin/python3 -c 'import os; print(os.getenv("LAB_SERVER_CONFIG") or "/opt/lab-server/config/lab-server.toml"); print(os.getenv("LAB_SERVER_JUPYTERHUB_BIND_URL", ""))')
@@ -58,6 +62,11 @@ while [[ $parent != / ]]; do
   parent=$(dirname "$parent")
 done
 
+reviewed_config=$(config_digest "$config")
+verify_hub_inputs() {
+  [[ $(config_digest "$config") == "$reviewed_config" && $(config_digest "$env_file") == "$reviewed_env" ]] ||
+    fail "Hub の設定が確認中に変更されました。現在の設定で ./setup.sh を再実行してください。"
+}
 candidate="$backup/lab-server.toml"
 rc=0
 python3 scripts/migrate-hub-config.py "$current" "$candidate" || rc=$?
@@ -81,15 +90,31 @@ while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in ''|'#'*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_8443_CONFIRMED|SLURM_PACKAGE_DIR|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
     *) fail "$site の不明な項目: $key" ;;
   esac
   [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
   export "$key=${line#*=}"
 done < "$site"
-for key in MANAGE_HUB MANAGE_WEB ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
+for key in MANAGE_HUB MANAGE_WEB PORTAL_VPN_8443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
+
+url=$(python3 - "$candidate" "$bind_override" <<'PYURL'
+import sys, tomllib
+from urllib.parse import urlsplit
+url = urlsplit(sys.argv[2] or tomllib.load(open(sys.argv[1], "rb"))["jupyterhub"]["bind_url"])
+host = url.hostname or "127.0.0.1"
+if host == "0.0.0.0": host = "127.0.0.1"
+if host == "::": host = "::1"
+if ":" in host: host = f"[{host}]"
+print(f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "") + url.path.rstrip("/") + "/hub/health")
+PYURL
+)
+
+if [[ ${MANAGE_WEB:-yes} == yes ]]; then
+  LAB_SERVER_CONFIG="$candidate" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh --preflight
+fi
 
 if [[ ${MANAGE_HUB:-yes} == yes ]]; then
   if [[ -e "${SERVICE_LINK}" || -L "${SERVICE_LINK}" ]]; then
@@ -106,11 +131,30 @@ fi
 
 manage_slurm=0
 legacy_slurm=0
+slurm_packages="$SOURCE_DIR/scripts/slurm-packages.sh"
+legacy_migration="$SOURCE_DIR/scripts/migrate-prefix-slurm.sh"
+slurm_target=$("$slurm_packages" target)
+export LAB_SLURM_DEFER_OPEN=1
+legacy_pending=$("$legacy_migration" pending)
+if [[ -n $legacy_pending && -f $legacy_pending/legacy-slurm/forward-only ]]; then
+  "$legacy_migration" finish "$candidate" "$legacy_pending"
+  echo "Interrupted legacy cutover commit completed: $legacy_pending"
+  exit
+fi
+forward_slurm=$("$slurm_packages" forward-pending)
+if [[ -n $forward_slurm ]]; then
+  "$slurm_packages" commit "$forward_slurm"
+  echo "Interrupted Slurm commit completed: $forward_slurm"
+  exit
+fi
 case ${MANAGE_SLURM:-auto} in
-  auto) if [[ -n ${SLURM_USERS:-} ]] || ! sinfo --noheader >/dev/null 2>&1 ||
+  auto) if [[ -n ${SLURM_USERS:-} ]] ||
+            { [[ ${MANAGE_WEB:-yes} == yes ]] && ! "$slurm_packages" ready; } ||
+            [[ -n $("$slurm_packages" pending) || -n $legacy_pending ]] ||
+            ! sinfo --noheader >/dev/null 2>&1 ||
             [[ $(sacctmgr -nP show qos normal format=Name 2>/dev/null || :) != normal ]]; then manage_slurm=1; fi ;;
   yes) manage_slurm=1 ;;
-  no) ;;
+  no) [[ -z $("$slurm_packages" pending) && -z $legacy_pending ]] || fail "Finish or roll back the interrupted Slurm upgrade before selecting MANAGE_SLURM=no." ;;
   *) fail "MANAGE_SLURM は auto/yes/no で指定してください。" ;;
 esac
 if (( manage_slurm )); then
@@ -118,12 +162,17 @@ if (( manage_slurm )); then
   bash scripts/check-slurm-installation.sh || rc=$?
   if (( rc != 0 )); then
     (( rc == 2 )) || exit "$rc"
+    [[ -z $legacy_pending ]] ||
+      fail "Interrupted legacy cutover: first restore with $legacy_migration rollback $candidate $legacy_pending"
     [[ ${MANAGE_HUB:-yes} == yes ]] || fail "旧 Slurm の初回移行は MANAGE_HUB=yes で行ってください。"
     bash scripts/migrate-prefix-slurm.sh check "$candidate" "$backup"
     ask "上記の旧クラスタを退避し、MPS を使わない新クラスタに切り替えますか？ [y/N]" n || exit 0
     legacy_slurm=1
   fi
 else
+  if [[ ${MANAGE_WEB:-yes} == yes && $(scontrol -V) != "slurm $slurm_target" ]]; then
+    fail "MANAGE_WEB=yes requires Slurm $slurm_target. Set MANAGE_SLURM=auto/yes or upgrade the external cluster separately."
+  fi
   sinfo --noheader >/dev/null
   available_qos=$(sacctmgr -nP show qos normal format=Name)
   [[ $available_qos == normal ]] || fail "既存 Slurm で normal QoS を確認できません。"
@@ -161,6 +210,7 @@ $active_jobs"
 echo "Slurm 登録: ${SLURM_USERS:-追加なし}  SSH 制限: ${SSH_USERS:-変更なし}  SMTP: ${SMTP_HOST:-変更なし}"
 echo "Hub 更新=$hub_change  Slurm 管理=$manage_slurm  Web 管理=$web（1=有効）"
 ask "更新中の新規ジョブ投入を止め、上記の構成で続けますか？ [y/N]" n || exit 0
+if (( manage_slurm )); then "$slurm_packages" stage "$backup"; fi
 sync_to_install_dir() {
   echo "==> Syncing repository from ${SOURCE_DIR} to ${INSTALL_DIR}"
   install -d -m 0755 "${INSTALL_DIR}"
@@ -209,6 +259,7 @@ undo_hub() {
 }
 trap undo_hub EXIT
 trap 'exit 1' HUP INT TERM
+verify_hub_inputs
 if (( legacy_slurm )); then
   # The migration closes submissions before stopping the Hub and its spawners.
   hub_stopped=$active
@@ -228,6 +279,7 @@ fi
 if (( manage_slurm && !legacy_slurm )); then
   bash scripts/setup-slurm.sh "$candidate" "$backup"
 fi
+verify_hub_inputs
 if (( hub_change )); then
   if [[ $config != "$INSTALL_DIR/"* && -f $config ]]; then
     cp -p "$config" "$backup/external.toml"
@@ -257,17 +309,6 @@ if (( hub_change )); then
 
   LAB_SERVER_CONFIG="$config" "$INSTALL_DIR/venv/bin/jupyterhub" upgrade-db -f "$INSTALL_DIR/config/jupyterhub_config.py"
 fi
-url=$(python3 - "$config" "$bind_override" <<'PYURL'
-import sys, tomllib
-from urllib.parse import urlsplit
-url = urlsplit(sys.argv[2] or tomllib.load(open(sys.argv[1], "rb"))["jupyterhub"]["bind_url"])
-host = url.hostname or "127.0.0.1"
-if host == "0.0.0.0": host = "127.0.0.1"
-if host == "::": host = "::1"
-if ":" in host: host = f"[{host}]"
-print(f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "") + url.path.rstrip("/") + "/hub/health")
-PYURL
-)
 if [[ ${MANAGE_HUB:-yes} == yes ]]; then
   activation_attempted=1
   if [[ ! -e $SERVICE_LINK ]]; then
@@ -290,4 +331,14 @@ fi
 trap - EXIT HUP INT TERM
 if (( web )); then LAB_SERVER_CONFIG="$config" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
 bash scripts/setup-access.sh "$backup"
+pending_slurm=$("$slurm_packages" pending)
+if [[ -n $pending_slurm ]]; then
+  if [[ -f $backup/slurm-accounting-pending ]]; then
+    "$slurm_packages" commit "$pending_slurm" "$backup/slurm-accounting-pending"
+  else
+    "$slurm_packages" commit "$pending_slurm"
+  fi
+fi
+legacy_pending=$("$legacy_migration" pending)
+if [[ -n $legacy_pending ]]; then "$legacy_migration" finish "$candidate" "$legacy_pending"; fi
 echo "セットアップ完了。今回の設定・バックアップ: $backup"

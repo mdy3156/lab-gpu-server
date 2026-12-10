@@ -1,8 +1,9 @@
-"""Render the local Slurm and hardware snapshot without browser-side scripts."""
+"""Render aggregate Slurm allocations and hardware usage without job data."""
 from datetime import datetime, timedelta
 from html import escape
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 
@@ -52,10 +53,9 @@ def main():
 <title>計算資源の使用状況</title><style>
 *{box-sizing:border-box}body{margin:0 auto;padding:clamp(1rem,4vw,3rem);max-width:78rem;background:#f2f5f7;color:#162938;font:1rem/1.5 Inter,system-ui,sans-serif}
 a{color:#135b78}header{border-bottom:2px solid #244f62;padding-bottom:1rem}h1{margin:.4rem 0}h2{margin:1.7rem 0 .6rem}h3{margin:0;font-size:1rem}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr));gap:.8rem}article,pre{padding:1rem;background:white;border:1px solid #c9d6dc;border-radius:.5rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr));gap:.8rem}article{padding:1rem;background:white;border:1px solid #c9d6dc;border-radius:.5rem}
 strong{display:block;font:600 1.9rem/1.5 system-ui;font-variant-numeric:tabular-nums}progress{width:100%;height:.75rem;accent-color:#10755d}small{display:block;margin-top:.5rem;overflow-wrap:anywhere}
-pre{overflow:auto}summary{cursor:pointer}h2+small{margin-bottom:.6rem}
-</style><header><a href="/status/">Slurm-web に戻る</a><h1>計算資源の使用状況</h1>''')
+</style><header><a href="/status/lab-gpu-server/jobs">ジョブの確認・管理</a><h1>計算資源の使用状況</h1>''')
     uptime = timedelta(seconds=int(float(Path("/proc/uptime").read_text().split()[0])))
     print(f'{escape(socket.gethostname())} · {now:%Y-%m-%d %H:%M:%S %Z} · 稼働 {uptime.days}日 {uptime.seconds//3600}時間 · 約1分ごとに更新</header>')
     if len(node_rows) == 1:
@@ -66,6 +66,10 @@ pre{overflow:auto}summary{cursor:pointer}h2+small{margin-bottom:.6rem}
             print(card("CPU 割り当て", 100*allocated/cores if cores else None, f"{allocated} / {cores} CPU · 空き {idle} · その他 {other}"))
             capacity, used = map(int, node[3:5])
             print(card("RAM 割り当て", 100*used/capacity if capacity else None, f"{used:,} / {capacity:,} MiB"))
+            gpu_total, gpu_used = (re.match(r"gpu:(?:[\w-]+:)?(\d+)(?:\(|$)", field) for field in node[5:7])
+            if gpu_total and gpu_used:
+                capacity, used = int(gpu_total[1]), int(gpu_used[1])
+                print(card("GPU 割り当て", 100*used/capacity if capacity else None, f"{used} / {capacity} GPU"))
             print('</div>')
     print('<h2>CPU・RAM の実使用率</h2><div class="grid">')
     print(card("CPU 実行中", 100-float(sample[-1])-float(sample[5])-float(sample[8]), "1秒間の平均 · I/O 待ち・steal を除く"))
@@ -93,14 +97,6 @@ pre{overflow:auto}summary{cursor:pointer}h2+small{margin-bottom:.6rem}
     if not drives:
         print("<article><h3>SSD I/O 稼働率</h3><p>この環境では非回転ディスクの計測値を取得できません。</p></article>")
     print("</div>")
-    for title, report in (
-        ("ノードの割り当て詳細", nodes),
-        ("現在のジョブ", run("squeue", "--format=%.16i %.20u %.14T %.12Q %.14q %.15M %.6C")),
-        ("直近7日のジョブ履歴", run("sacct", "--allusers", "--allocations",
-         "--starttime="+(now-timedelta(days=7)).strftime("%FT%T"),
-         "--format=JobID,User%20,State%20,QOS,Elapsed,Start,End,AllocTRES%60")),
-    ):
-        print(f"<h2>{title}</h2><pre>{escape(report)}</pre>")
     print("</html>")
 
 

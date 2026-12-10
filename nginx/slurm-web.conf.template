@@ -1,10 +1,34 @@
 limit_req_zone $binary_remote_addr zone=lab_portal_login:1m rate=5r/s;
-map $http_authorization $lab_status_bearer {
-    default "";
-    "~*^Bearer " $http_authorization;
+# Slurm-web's gateway otherwise serves the SPA for unknown paths. Only send the
+# reviewed v8 routes. Upstream RBAC supplies own/all job views from a PAM JWT.
+map $uri $lab_status_gateway_allowed {
+    default 0;
+    ~^/_lab_status/status/$ 1;
+    ~^/_lab_status/status/(clusters|signout|settings(/(account|errors))?)$ 1;
+    ~^/_lab_status/status/[A-Za-z0-9_.-]+/(dashboard|jobs(/past)?|job/[0-9]+|resources(/(diagram|3d)/(nodes|cores))?|node/[A-Za-z0-9_.-]+)$ 1;
+    ~^/_lab_status/status/(config\.json|favicon\.ico)$ 1;
+    ~^/_lab_status/status/logo/slurm-web_(horizontal|logo)(_dark)?\.png$ 1;
+    ~^/_lab_status/status/assets/[A-Za-z0-9_-]+\.(js|css|svg)$ 1;
+    ~^/_lab_status/status/api/clusters$ 1;
+    ~^/_lab_status/status/api/agents/[A-Za-z0-9_.-]+/(ping|stats|jobs(/past)?|job/[0-9]+|nodes|node/[A-Za-z0-9_.-]+|partitions)$ 1;
 }
 
 # Additional IP restrictions from a prior dashboard installation, if present.
 geo $lab_status_denied {
 __LAB_STATUS_ACL__
+}
+
+server {
+    listen 8443 ssl;
+    listen [::]:8443 ssl;
+    server_name __LAB_SERVER_NAME__;
+    ssl_certificate __LAB_SERVER_TLS_CERT__;
+    ssl_certificate_key __LAB_SERVER_TLS_KEY__;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    if ($host != __LAB_SERVER_NAME__) { return 421; }
+    add_header X-Frame-Options DENY always;
+    add_header Cross-Origin-Resource-Policy same-origin always;
+    deny all; # __LAB_HUB_NETWORK_ACL__
+    location / { return 404; }
+__LAB_STATUS_LOCATIONS__
 }

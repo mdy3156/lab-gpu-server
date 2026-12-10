@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A managed installation writes /etc/slurm and controls the Ubuntu package units.
+# A managed installation writes /etc/slurm and controls the native package units.
 set -euo pipefail
 conf=/etc/slurm/slurm.conf
 conflict=0
@@ -10,7 +10,7 @@ check_path() {
         conflict=1
     fi
 }
-for tool in scontrol sacctmgr sbatch srun squeue sinfo sacct scancel sstat slurmd slurmctld slurmdbd; do
+for tool in scontrol sacctmgr sbatch srun squeue sinfo sacct scancel sstat slurmd slurmctld slurmdbd slurmrestd; do
     case $tool in slurm*) expected=/usr/sbin/$tool ;; *) expected=/usr/bin/$tool ;; esac
     if actual=$(command -v "$tool"); then check_path "$tool" "$actual" "$expected"; fi
 done
@@ -28,6 +28,6 @@ if (( ! conflict )) && systemctl is-active --quiet slurmctld; then
     check_path 'controller SLURM_CONF' "$actual" "$conf"
 fi
 if (( conflict )); then
-    echo '既存の Slurm と Ubuntu パッケージ版の参照先が異なります。' >&2
+    echo '既存の Slurm と ネイティブパッケージ版の参照先が異なります。' >&2
     exit 2
 fi

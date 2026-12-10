@@ -21,11 +21,16 @@ while [[ "$path" != / ]]; do
 done
 candidate=$backup/slurm-candidate
 [[ ! -e "$candidate" ]] || die "今回の実行用の新しいバックアップ先を指定してください。"
-exec 8>/run/lock/lab-slurm-setup.lock
+exec 8>/run/lab-slurm-setup.lock
 flock -x 8
 live=/etc/slurm
 [[ -z ${SLURM_CONF:-} || ${SLURM_CONF} == "$live/slurm.conf" ]] ||
     die "SLURM_CONF が別のクラスタを指定しています。このサーバーの構成を確認してください。"
+pkg=$root/scripts/slurm-packages.sh
+[[ -f $backup/slurm-packages/ready ]] || "$pkg" stage "$backup"
+"$pkg" apply "$backup"
+"$pkg" ready || die "期待する Slurm パッケージを確認できません。"
+getent passwd slurm >/dev/null || adduser --system --no-create-home --group slurm
 deploy=$root/scripts/deploy-slurm-config.sh
 units=(munge mariadb slurmdbd slurmctld slurmd)
 systemctl show -p Id,LoadState,ActiveState,UnitFileState "${units[@]}" > "$backup/slurm-services.txt" ||
@@ -46,7 +51,7 @@ empty_queue() {
 $jobs"
 }
 packages=()
-required=(munge slurm-wlm slurmdbd mariadb-server)
+required=(munge mariadb-server)
 [[ -x /usr/bin/mail ]] || required+=(bsd-mailx)
 for package in "${required[@]}"; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || :) != installed ]]; then
@@ -71,6 +76,11 @@ if (( ${#packages[@]} )); then
     DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --no-upgrade install "${packages[@]}"
 fi
 LAB_SERVER_CONFIG=$1 python3 "$root/scripts/generate-slurm-config-single-node.py" "$candidate"
+legacy_pending=$("$root/scripts/migrate-prefix-slurm.sh" pending)
+if [[ -n $("$pkg" pending) || -n $legacy_pending ]]; then
+    # Keep submissions closed while setup deploys and checks Web and Hub.
+    sed -i -E '/^PartitionName=/{s/(^|[[:space:]])State=[^[:space:]]+/ /; s/$/ State=INACTIVE/;}' "$candidate/slurm.conf"
+fi
 
 # Existing custom databases, state directories and controller identities stay with their site.
 conf_value() {
@@ -141,7 +151,14 @@ if [[ -s "$live/slurmdbd.conf" ]]; then
         die "既存 SlurmDBD ホストがローカルノードと一致しません。"
     if active slurmdbd; then
         runtime_db=$(sacctmgr show config | awk '$1=="StorageLoc" {print $3}')
-        [[ "$runtime_db" == "$db" ]] || die "稼働中の DB 名が $db と一致しません。既存 slurmdbd の状態を確認してください。"
+        # SlurmDBD 26.11 redacts the storage database name from sacctmgr.
+        if [[ -z $runtime_db ]]; then
+            db_user=$(conf_value "$live/slurmdbd.conf" StorageUser)
+            [[ $db_user =~ ^[a-zA-Z0-9_]+$ ]] || die "既存 DB ユーザー名を確認してください。"
+            connections=$(mariadb "${db_transport[@]}" -BN -e "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE DB='$db' AND USER='$db_user'")
+            [[ $connections =~ ^[1-9][0-9]*$ ]] && runtime_db=$db
+        fi
+        [[ $runtime_db == "$db" ]] || die "稼働中の DB 名が $db と一致しません。既存 slurmdbd の状態を確認してください。"
         clusters=$(sacctmgr -nP show cluster format=Cluster)
         [[ -z "$clusters" || "$clusters" == "$cluster" ]] || die "他クラスタの会計設定を使用しています。DBD を維持します。"
     fi
@@ -253,10 +270,14 @@ fi
 if $changed; then
     if active slurmd; then systemctl stop slurmd; fi
     if [[ -d "$state" ]]; then cp -a "$state" "$backup/slurm-state"; fi
-    "$deploy" apply "$candidate" | tee "$backup/slurm-deployment.log"
+    "$deploy" apply "$candidate" "$backup/etc-slurm" | tee "$backup/slurm-deployment.log"
 fi
 
-[[ -d "$state" ]] || install -d -o slurm -g slurm -m 0755 "$state"
+if ! runuser -u slurm -- test -w "$state"; then
+    [[ ! -e $state || ( ! -L $state && -d $state && -z $(find "$state" -mindepth 1 -maxdepth 1 -print -quit) ) ]] ||
+        die "Slurm cannot write its configured StateSaveLocation: $state"
+    install -d -o slurm -g slurm -m 0750 "$state"
+fi
 [[ -d "$spool" ]] || install -d -m 0755 "$spool"
 [[ -d /var/log/slurm ]] || install -d -o slurm -g slurm -m 0755 /var/log/slurm
 systemctl enable --now munge mariadb
@@ -323,15 +344,22 @@ if [[ -s "$commands" ]]; then
     if [[ -n "$existing_db" && ! -f "$backup/slurm-accounting.sql" ]]; then
         dump_accounting
     fi
-    sacctmgr -i < "$commands"
+    if [[ -n $("$pkg" pending) ]]; then
+        # Until Web also succeeds the accounting rollback must discard no new accepted writes.
+        install -m0600 "$commands" "$backup/slurm-accounting-pending"
+    else
+        sacctmgr -i < "$commands"
+    fi
 fi
 systemctl enable --now slurmctld slurmd
 for attempt in {1..30}; do
     if registration=$(scontrol show node "$node" -o) &&
         [[ "$registration" =~ [[:space:]]State=(IDLE|ALLOCATED|MIXED)([[:space:]]|$) &&
-           "$registration" =~ [,=]gres/gpu=3([,[:space:]]|$) ]]; then
-        scontrol ping
+           "$registration" =~ [,=]gres/gpu=3([,[:space:]]|$) ]] &&
+        ping=$(scontrol ping) && [[ $ping == *' is UP'* ]]; then
+        printf '%s\n' "$ping"
         sinfo -Nel
+        if [[ -n $legacy_pending ]]; then touch "$legacy_pending/legacy-slurm/new-core-ready"; fi
         exit 0
     fi
     (( attempt < 30 )) || die "ノードが GPU 3 枚で利用可能になりません。状態・Reason と journalctl -u slurmd を確認してください: $registration"

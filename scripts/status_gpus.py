@@ -26,7 +26,7 @@ def device_map(lines, node_rows, minors):
     prefix = f"gpu:{gpu_type}" if gpu_type else "gpu"
     if gres.split("(")[0] != f"{prefix}:3":
         return {}
-    # Older controllers may only report a count for untyped GPUs in sinfo.
+    # Older controllers may report only a count in sinfo.
     bitmap = re.fullmatch(re.escape(prefix) + r":([0-3])(?:\(IDX:([0-2,-]+|N/A)\))?", used)
     if not bitmap:
         return {}
@@ -34,26 +34,32 @@ def device_map(lines, node_rows, minors):
     if count == 0 or count == 3:
         allocated = set(range(count))
     else:
-        ranges = [bitmap[2]] if bitmap[2] else job_indices(node)
+        unknown = {minor: (idx, "unknown") for idx, minor in enumerate(files)}
+        try:
+            ranges = [bitmap[2]] if bitmap[2] not in (None, "N/A") else job_indices(node)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return unknown
         allocated = set()
-        for segment in ranges:
-            for item in segment.split(","):
-                span = re.fullmatch(r"([0-2])(?:-([0-2]))?", item)
-                if not span or (span[2] and span[1] > span[2]):
-                    return {}
-                allocated.update(range(int(span[1]), int(span[2] or span[1]) + 1))
+        for item in ",".join(ranges).split(","):
+            span = re.fullmatch(r"([0-2])(?:-([0-2]))?", item)
+            if not span or (span[2] and span[1] > span[2]):
+                return unknown
+            allocated.update(range(int(span[1]), int(span[2] or span[1]) + 1))
         if len(allocated) != count:
-            return {}
+            return unknown
     return {minor: (idx, "allocated" if idx in allocated else "unallocated") for idx, minor in enumerate(files)}
 
 
 def job_indices(node):
-    data = json.loads(subprocess.check_output(["scontrol", "--details", "--json", "show", "jobs"]))
+    data = json.loads(subprocess.check_output(
+        ["scontrol", "--details", "--json", "show", "jobs"], stderr=subprocess.DEVNULL, timeout=5))
     active = {"RUNNING", "SUSPENDED", "CONFIGURING", "COMPLETING"}
     ranges = []
     for job in data["jobs"]:
+        if job["nodes"] != node:
+            continue
         states = job["job_state"]
-        if job["nodes"] != node or active.isdisjoint([states] if isinstance(states, str) else states):
+        if active.isdisjoint([states] if isinstance(states, str) else states):
             continue
         for gres in job["gres_detail"]:
             ranges.extend(re.findall(r"gpu(?::[\w-]+)?:[1-3]\(IDX:([0-2,-]+)\)", gres))

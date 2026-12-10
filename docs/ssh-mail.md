@@ -160,9 +160,9 @@ bash scripts/check-slurm-gpu-isolation.sh
 
 大学の中継条件が決まるまではローカル配送に限る。新規ホストでは `bsd-mailx` の依存関係で MTA が導入される場合がある。インストール前に既存 MTA を確認し、Postfix を新設するときは「Local only」を選ぶ。`inet_interfaces = loopback-only` は受信側の制限なので、送信先の制限は別途確認する。
 
-Slurm テンプレートでは `CliFilterPlugins=cli_filter/user_defaults` を有効化し、各利用者が `~/.slurm/defaults` に一度設定するだけでジョブの既定メール通知先を利用できるようにします（[利用者向けの設定手順](usage.md#メール通知を一度だけ設定する)）。既存環境へ導入する場合は、`CliFilterPlugins` に設定済みの既存プラグインを残したままカンマ区切りで `cli_filter/user_defaults` を追加し、通常の段階適用と Slurm の再構成を行ってください。Ubuntu 24.04 環境では `dpkg -S "*/cli_filter_user_defaults.so"` を実行することで、同プラグインが `slurm-wlm-basic-plugins` パッケージに含まれていることを確認できます（[Slurm の公式仕様](https://slurm.schedmd.com/cli_filter_plugins.html)）。なお、各個人の `~/.slurm/defaults` は利用者自身が管理する設定ファイルであるため、setup 処理や管理者側で上書きしない運用とします。
+Slurm テンプレートでは `CliFilterPlugins=cli_filter/user_defaults` を有効化し、各利用者が `~/.slurm/defaults` に一度設定するだけでジョブの既定メール通知先を利用できるようにします（[利用者向けの設定手順](usage.md#メール通知を一度だけ設定する)）。既存環境へ導入する場合は、`CliFilterPlugins` に設定済みの既存プラグインを残したままカンマ区切りで `cli_filter/user_defaults` を追加し、通常の段階適用と Slurm の再構成を行ってください。Ubuntu 24.04 環境では `dpkg -S "*/cli_filter_user_defaults.so"` を実行することで、Slurm 26.11.0 の `slurm-smd` パッケージが同プラグインを提供していることを確認できます（[Slurm の公式仕様](https://slurm.schedmd.com/cli_filter_plugins.html)）。なお、各個人の `~/.slurm/defaults` は利用者自身が管理する設定ファイルであるため、setup 処理や管理者側で上書きしない運用とします。
 
-動作検証では、実在する複数の Linux ユーザーと Slurm 23.11.4 環境を用い、投入したジョブに対して `scontrol show job ID` を実行して `MailUser` および `MailType` の反映状態を確認します。同一ユーザーであれば SSH 相当の投入と Hub 経由の `sudo -E -u USER sbatch` の双方で同じ設定が適用されること、別ユーザーの設定と混ざらないこと、および未登録のユーザーには通知設定が付与されず通知なしとなることをあわせて確認してください。なお、`~/.slurm/defaults` による個人宛先登録とジョブ属性への反映確認自体は、大学 SMTP との疎通確認とは別の独立した確認項目であるため、実際のメール配送の可否は大学 SMTP 疎通として別途切り分けて確認します。
+Slurm 26.11.0 のテスト利用者が `~/.slurm/defaults` を一度設定し、次の `sbatch` で `MailUser` および `MailType` が設定されることを確認しました。 本番では、SSH と JupyterHub から投入したジョブの属性と、大学メールでの受信を確認してください。
 
 ### 5.1 構成方針と事前確認事項
 

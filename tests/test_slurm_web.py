@@ -26,18 +26,19 @@ class SlurmWebTest(unittest.TestCase):
             urllib.request.HTTPSHandler(context=context),
         )
 
-    def request(self, path, authorization=None, method="GET"):
-        headers = {"Authorization": authorization} if authorization else {}
-        req = urllib.request.Request(self.base + path, headers=headers, method=method)
+    def request(self, path, method="GET"):
+        req = urllib.request.Request(self.base + path, headers={"Authorization": "Bearer forged"}, method=method)
         try:
             with self.browser.open(req, timeout=15) as res:
+                self.assertNotIn("Authorization", res.headers)
                 return res.status, res.read()
         except urllib.error.HTTPError as error:
             return error.code, error.read()
 
     def test_authenticated_dashboard(self):
-        for path in ("/", "/api/anonymous", "/api/clusters", "/hardware/"):
+        for path in ("/", "/api/clusters", "/hardware/"):
             self.assertEqual(self.request(path)[0], 302, path)
+        self.assertEqual(self.request("/api/pam/session")[0], 401)
         login = self.base + "/auth/login"
         self.browser.open(login, timeout=15).close()
         token = next(c.value for c in self.cookies if c.name == "_xsrf")
@@ -51,31 +52,44 @@ class SlurmWebTest(unittest.TestCase):
         status, html = self.request("/")
         self.assertEqual(status, 200)
         self.assertIn(b'href="/status/hardware/"', html)
-        status, result = self.request("/api/anonymous")
+        status, result = self.request("/api/pam/session")
         self.assertEqual(status, 200)
-        bearer = "Bearer " + json.loads(result)["token"]
-        status, result = self.request("/api/clusters", bearer)
+        user = os.environ["LAB_STATUS_TEST_USER"]
+        self.assertEqual(json.loads(result), {"login": user})
+        self.assertEqual(self.request("/api/anonymous")[0], 404)
+        status, result = self.request("/api/clusters")
         self.assertEqual(status, 200)
         cluster, = json.loads(result)
         self.assertTrue(cluster["permissions"]["actions"])
-        self.assertTrue(all(a.startswith("view-") for a in cluster["permissions"]["actions"]))
-        jobs = f'/api/agents/{cluster["name"]}/jobs'
-        status, result = self.request(jobs, bearer)
+        actions = set(cluster["permissions"]["actions"])
+        self.assertTrue(actions.isdisjoint({"jobs-cancel", "jobs-hold", "jobs-own-cancel", "jobs-own-hold"}))
+        agent = f'/api/agents/{cluster["name"]}'
+        jobs = agent + "/jobs"
+        status, result = self.request(jobs)
         self.assertEqual(status, 200)
         queue = json.loads(result)
         self.assertIsInstance(queue, list)
+        if "jobs-view" not in actions:
+            self.assertTrue(all(job["user_name"] == user for job in queue))
+        status, result = self.request(jobs + "/past?hours=24")
+        self.assertEqual(status, 200)
+        history = json.loads(result)
+        self.assertIsInstance(history, list)
+        if "jobs-past-view" not in actions:
+            self.assertTrue(all(job["user"] == user for job in history))
         if queue:
             job_id = queue[0]["job_id"]
-            detail = f'/api/agents/{cluster["name"]}/job/{job_id}'
-            status, result = self.request(detail, bearer)
+            detail = f'{agent}/job/{job_id}'
+            status, result = self.request(detail)
             self.assertEqual(status, 200)
             job = json.loads(result)
-            self.assertIn("administrator", job["comment"])
-            self.assertIn("time", job)
-            self.assertTrue(job.keys().isdisjoint({"script", "submit_line", "command", "environment"}))
-        self.assertEqual(self.request(jobs, bearer, method="POST")[0], 405)
+            self.assertEqual(job["user"], queue[0]["user_name"])
+            self.assertTrue(job.keys().isdisjoint({"script", "submit_line", "command", "environment", "working_directory"}))
+        self.assertEqual(self.request(jobs, method="POST")[0], 405)
+        for resource in ("stats", "nodes", "partitions"):
+            self.assertEqual(self.request(f"{agent}/{resource}")[0], 200)
         status, html = self.request("/hardware/")
         self.assertEqual(status, 200)
         self.assertIn("CPU・RAM の実使用率".encode(), html)
         self.cookies.clear()
-        self.assertEqual(self.request(jobs, bearer)[0], 302)
+        self.assertEqual(self.request(jobs)[0], 302)

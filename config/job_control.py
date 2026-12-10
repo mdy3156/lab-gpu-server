@@ -6,7 +6,7 @@ from jupyterhub.auth import PAMAuthenticator
 from jupyterhub.handlers.base import BaseHandler
 from tornado import web
 
-from slurm_actions import JobActions
+from slurm_actions import JOB_ID, JobActions
 
 
 class JobControl(JobActions, BaseHandler):
@@ -41,4 +41,4 @@ class JobControl(JobActions, BaseHandler):
 
 class LabPAMAuthenticator(PAMAuthenticator):
     def get_handlers(self, app):
-        return super().get_handlers(app) + [(r"/status/manage/([1-9][0-9]{0,9}(?:_[0-9]{1,10})?)", JobControl)]
+        return super().get_handlers(app) + [(rf"/status/manage/({JOB_ID})", JobControl)]

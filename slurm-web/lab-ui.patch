@@ -1,54 +1,461 @@
+diff --git a/index.html b/index.html
+index b539323..e2303b4 100644
+--- a/index.html
++++ b/index.html
+@@ -15,6 +15,7 @@
+   </head>
+   <body class="h-full bg-white dark:bg-gray-900">
+     <div id="app"></div>
++    <a href="/status/hardware/" style="position:fixed;bottom:.75rem;right:.75rem;z-index:50;background:#172554;color:white;border-radius:.375rem;padding:.5rem .75rem">Hardware usage</a>
+     <script type="module" src="/src/main.ts"></script>
+   </body>
+ </html>
+diff --git a/src/components/dashboard/ChartJobsHistogram.vue b/src/components/dashboard/ChartJobsHistogram.vue
+index 46b2550..21ce9e3 100644
+--- a/src/components/dashboard/ChartJobsHistogram.vue
++++ b/src/components/dashboard/ChartJobsHistogram.vue
+@@ -94,7 +94,7 @@ watch(
+     <img
+       v-show="!liveChart.metrics.loaded.value"
+       class="h-full object-fill"
+-      src="/chart_placeholder.svg"
++      src="/assets/chart_placeholder.svg"
+       alt="Loading chart"
+     />
+     <canvas v-show="liveChart.metrics.loaded.value" ref="chartCanvas"></canvas>
+diff --git a/src/components/dashboard/ChartResourcesHistogram.vue b/src/components/dashboard/ChartResourcesHistogram.vue
+index f28816c..188d0f5 100644
+--- a/src/components/dashboard/ChartResourcesHistogram.vue
++++ b/src/components/dashboard/ChartResourcesHistogram.vue
+@@ -169,7 +169,7 @@ onBeforeMount(() => {
+     <img
+       v-show="!liveChart.metrics.loaded.value"
+       class="h-full object-fill"
+-      src="/chart_placeholder.svg"
++      src="/assets/chart_placeholder.svg"
+       alt="Loading chart"
+     />
+     <canvas v-show="liveChart.metrics.loaded.value" ref="chartCanvas"></canvas>
+diff --git a/src/components/job/JobMetricChart.vue b/src/components/job/JobMetricChart.vue
+index 1b5ecbb..a995458 100644
+--- a/src/components/job/JobMetricChart.vue
++++ b/src/components/job/JobMetricChart.vue
+@@ -113,7 +113,7 @@ useJobMetricLine(
+       <img
+         v-show="!loaded"
+         class="h-full w-full object-fill"
+-        src="/chart_placeholder.svg"
++        src="/assets/chart_placeholder.svg"
+         alt="Loading chart"
+       />
+       <p
+diff --git a/src/components/settings/SettingsCacheMetrics.vue b/src/components/settings/SettingsCacheMetrics.vue
+index b87d2ce..e241f0b 100644
+--- a/src/components/settings/SettingsCacheMetrics.vue
++++ b/src/components/settings/SettingsCacheMetrics.vue
+@@ -100,7 +100,7 @@ const chart = useLiveHistogram<MetricCacheResult>(
+         <img
+           v-show="!chart.metrics.loaded.value"
+           class="h-full object-fill"
+-          src="/chart_placeholder.svg"
++          src="/assets/chart_placeholder.svg"
+           alt="Loading chart"
+         />
+         <canvas v-show="chart.metrics.loaded.value" ref="chartCanvas"></canvas>
+diff --git a/src/composables/RESTAPI.ts b/src/composables/RESTAPI.ts
+index 8cad8da..435231d 100644
+--- a/src/composables/RESTAPI.ts
++++ b/src/composables/RESTAPI.ts
+@@ -1,5 +1,4 @@
+ import { useHttp } from '@/plugins/http'
+-import { useAuthStore } from '@/stores/auth'
+ import { isAxiosError } from 'axios'
+ import type { ResponseType, AxiosResponse, AxiosRequestConfig } from 'axios'
+ import {
+@@ -12,7 +11,6 @@ import {
+
+ export function useRESTAPI() {
+   const http = useHttp()
+-  const authStore = useAuthStore()
+   let controller = new AbortController()
+
+   function abortController() {
+@@ -21,7 +19,7 @@ export function useRESTAPI() {
+   }
+
+   function requestConfig(
+-    withToken: boolean = true,
++    _withToken: boolean = true,
+     responseType: ResponseType = 'json',
+     withCredentials: boolean = false
+   ): AxiosRequestConfig {
+@@ -29,9 +27,6 @@ export function useRESTAPI() {
+       responseType: responseType,
+       signal: controller.signal
+     }
+-    if (withToken === true) {
+-      config.headers = { Authorization: `Bearer ${authStore.token}` }
+-    }
+     if (withCredentials === true) {
+       config.withCredentials = true
+     }
+diff --git a/src/composables/gateway/slurm/types/job.ts b/src/composables/gateway/slurm/types/job.ts
+index 4c9de2c..066cb51 100644
+--- a/src/composables/gateway/slurm/types/job.ts
++++ b/src/composables/gateway/slurm/types/job.ts
+@@ -96,6 +96,8 @@ export interface SlurmJob {
+ export interface SlurmJobDetail {
+   account: string
+   accrue_time?: SlurmOptionalNumber
++  array_job_id?: SlurmOptionalNumber
++  array_task_id?: SlurmOptionalNumber
+   association: { account: string; cluster: string; id: number; partition: string; user: string }
+   batch_flag?: boolean
+   command?: string
+diff --git a/src/main.ts b/src/main.ts
+index a00054c..ed84cd4 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -15,13 +15,46 @@ import router from './router'
+ import { initRuntimeConfiguration, runtimeConfiguration } from '@/plugins/runtimeConfiguration'
+ import { brandingPlugin } from '@/plugins/branding'
+ import { httpPlugin } from '@/plugins/http'
++import { useAuthStore } from '@/stores/auth'
++import { useRuntimeStore } from '@/stores/runtime'
++
++// The browser never handles the Slurm-web bearer. Nginx attaches a JWT from
++// the same PAM cookie on each request to the private gateway.
++const base = import.meta.env.BASE_URL
++const session = await fetch(base + 'api/pam/session')
++if (session.status === 401) {
++  window.location.replace(base + 'auth/login')
++}
++if (!session.ok) {
++  document.getElementById('app')!.textContent = 'Unable to load the PAM session.'
++  throw new Error('PAM session unavailable')
++}
++const { login } = await session.json()
+
+ const runtimeConfigurationOptions = await initRuntimeConfiguration()
+
+ const app = createApp(App)
+-app.use(createPinia())
+-app.use(router)
++const pinia = createPinia()
++app.use(pinia)
++const auth = useAuthStore(pinia)
++auth.logout()
++// The upstream router checks this flag before mounting its authenticated views.
++auth.token = 'pam'
++auth.username = login
++auth.fullname = login
++auth.groups = []
++
++// Load permissions for this session before a direct dashboard/job link can mount.
++const response = await fetch(base + 'api/clusters')
++if (response.redirected) {
++  window.location.replace(base + 'auth/login')
++  throw new Error('PAM session expired')
++}
++if (response.ok) useRuntimeStore(pinia).availableClusters = await response.json()
++
++runtimeConfigurationOptions.authentication = true
+ app.use(runtimeConfiguration, runtimeConfigurationOptions)
+ app.use(brandingPlugin)
+ app.use(httpPlugin)
++app.use(router)
+ app.mount('#app')
+diff --git a/src/stores/runtime.ts b/src/stores/runtime.ts
+index 1b7046c..e4be538 100644
+--- a/src/stores/runtime.ts
++++ b/src/stores/runtime.ts
+@@ -60,14 +60,11 @@ export const useRuntimeStore = defineStore('runtime', () => {
+   const errors: Ref<Array<RuntimeError>> = ref([])
+   const notifications: Ref<Array<Notification>> = ref([])
+
+-  const availableClusters: Ref<Array<ClusterDescription>> = ref(
+-    JSON.parse(localStorage.getItem('availableClusters') || '[]') as ClusterDescription[]
+-  )
++  const availableClusters: Ref<Array<ClusterDescription>> = ref([])
+   const currentCluster: Ref<ClusterDescription | undefined> = ref()
+
+   function addCluster(cluster: ClusterDescription) {
+     availableClusters.value.push(cluster)
+-    localStorage.setItem('availableClusters', JSON.stringify(availableClusters.value))
+   }
+
+   function getCluster(name: string): ClusterDescription {
+diff --git a/src/views/JobView.vue b/src/views/JobView.vue
+index 94085d5..70b4af3 100644
 --- a/src/views/JobView.vue
 +++ b/src/views/JobView.vue
-@@ -10 +10 @@
--import { computed, onMounted, ref } from 'vue'
-+import { computed, onMounted, ref, watch } from 'vue'
-@@ -30,0 +31,19 @@
-+const route = useRoute()
+@@ -23,7 +23,6 @@ import JobFieldComment from '@/components/job/JobFieldComment.vue'
+ import JobFieldExitCode from '@/components/job/JobFieldExitCode.vue'
+ import JobResources from '@/components/job/JobResources.vue'
+ import JobRunSelector from '@/components/job/JobRunSelector.vue'
+-import JobControlButtons from '@/components/job/JobControlButtons.vue'
+ import JobMetricsCharts from '@/components/job/JobMetricsCharts.vue'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import type { SlurmJobDetail } from '@/composables/gateway/slurm/types'
+@@ -111,6 +110,35 @@ const isPending = computed(() => job.value?.state.current.includes('PENDING') ??
+ /* Job control operations are only relevant on the latest run of the job. */
+ const isLatestRun = computed(() => selectedRunIndex.value === runs.value.length - 1)
+
++// The portal decides whether this exact scheduler ID can be controlled.
 +const manageUrl = ref('')
-+watch(() => route.params.id, async (job, _previous, onCleanup) => {
-+  manageUrl.value = ''
-+  // The upstream job detail router parses numeric IDs.
-+  if (!/^[1-9][0-9]*$/.test(String(job))) return
-+  const url = `/status/manage/${job}`
-+  const controller = new AbortController()
-+  onCleanup(() => controller.abort())
-+  try {
-+    const res = await fetch(url, {
-+      method: 'HEAD', signal: controller.signal, redirect: 'manual'
-+    })
-+    if (!controller.signal.aborted && res.status === 204) manageUrl.value = url
-+  } catch {
-+    // The read-only job details still work when the action page is unavailable.
-+  }
-+}, { immediate: true })
++const manageId = computed(() => {
++  const active = job.value
++  if (!active || !isLatestRun.value) return
++  const array = active.array_job_id?.number
++  const task = active.array_task_id
++  return array && task?.set && !task.infinite ? `${array}_${task.number}` : String(id)
++})
++watch(
++  [manageId, () => job.value?.state.current.join(',')],
++  async ([jobId], _previous, onCleanup) => {
++    manageUrl.value = ''
++    if (!jobId) return
++    const url = `/status/manage/${jobId}`
++    const controller = new AbortController()
++    onCleanup(() => controller.abort())
++    try {
++      const response = await fetch(url, {
++        method: 'HEAD', redirect: 'manual', signal: controller.signal
++      })
++      if (!controller.signal.aborted && response.status === 204) manageUrl.value = url
++    } catch {
++      // Unavailable actions do not block the read-only details.
++    }
++  },
++  { immediate: true }
++)
 +
-@@ -33 +51,0 @@
--const route = useRoute()
-@@ -213,0 +232 @@
-+          <a v-if="manageUrl && String(id) === route.params.id" :href="manageUrl" class="text-slurmweb underline">ジョブを操作</a>
---- a/src/views/ClustersView.vue
-+++ b/src/views/ClustersView.vue
-@@ -52,0 +53,4 @@
-+    if (clusters.value.length === 1 && clusters.value[0].permissions.actions.length > 0) {
-+      await router.replace({ name: 'dashboard', params: { cluster: clusters.value[0].name } })
-+      return
-+    }
---- a/tests/views/ClustersView.spec.ts
-+++ b/tests/views/ClustersView.spec.ts
-@@ -35,0 +36,15 @@
-+  test('open the only accessible cluster without adding a history entry', async () => {
-+    mockGatewayAPI.clusters.mockResolvedValueOnce([clusters[0]])
-+    shallowMount(ClustersView)
+ const displayTags = ref<Record<JobField, { show: boolean; highlight: boolean }>>({
+   user: { show: false, highlight: false },
+   group: { show: false, highlight: false },
+@@ -138,20 +166,14 @@ const jobFieldsContent = computed(
+         id: 'user',
+         label: 'User',
+         component: JobFieldRaw,
+-        props: {
+-          field: job.value.user,
+-          to: { name: 'user', params: { cluster, user: job.value.user } }
+-        }
++        props: { field: job.value.user }
+       },
+       { id: 'group', label: 'Group', component: JobFieldRaw, props: { field: job.value.group } },
+       {
+         id: 'account',
+         label: 'Account',
+         component: JobFieldRaw,
+-        props: {
+-          field: job.value.account,
+-          to: { name: 'account', params: { cluster, account: job.value.account } }
+-        }
++        props: { field: job.value.account }
+       },
+       {
+         id: 'wckeys',
+@@ -272,13 +294,11 @@ onMounted(() => {
+          are vertically aligned. -->
+     <div class="flex items-center justify-between">
+       <JobBackButton :cluster="cluster" />
+-      <JobControlButtons
+-        v-if="!unable && loaded && job && isLatestRun"
+-        class="mt-8 mb-16"
+-        :cluster="cluster"
+-        :id="id"
+-        :job="job"
+-      />
++      <a
++        v-if="manageUrl"
++        :href="manageUrl"
++        class="my-4 rounded-md bg-slurmweb-dark px-4 py-2 font-semibold text-white"
++      >Manage job</a>
+     </div>
+     <ErrorAlert v-if="unable"
+       >Unable to retrieve job {{ id }} from cluster
+diff --git a/src/views/SignoutView.vue b/src/views/SignoutView.vue
+index fb4c672..9c16000 100644
+--- a/src/views/SignoutView.vue
++++ b/src/views/SignoutView.vue
+@@ -8,28 +8,15 @@
+
+ <script setup lang="ts">
+ import { onMounted } from 'vue'
+-import { useRouter } from 'vue-router'
+ import { useAuthStore } from '@/stores/auth'
+-import { useRuntimeStore } from '@/stores/runtime'
+-import { useRuntimeConfiguration } from '@/plugins/runtimeConfiguration'
+
+ const authStore = useAuthStore()
+-const runtimeStore = useRuntimeStore()
+-const router = useRouter()
+-const runtimeConfiguration = useRuntimeConfiguration()
+-
+ onMounted(() => {
+   authStore.logout()
+-  runtimeStore.reportInfo('You have been signed out')
+-
+-  if (runtimeConfiguration.authentication) {
+-    router.push({ name: 'login' })
+-  } else {
+-    router.push({ name: 'anonymous' })
+-  }
++  window.location.replace(import.meta.env.BASE_URL + 'auth/logout')
+ })
+ </script>
+
+ <template>
+-  <main>Bye!</main>
++  <main>Signing out…</main>
+ </template>
+diff --git a/tests/views/JobView.spec.ts b/tests/views/JobView.spec.ts
+index 7ce18f3..08de342 100644
+--- a/tests/views/JobView.spec.ts
++++ b/tests/views/JobView.spec.ts
+@@ -1,12 +1,11 @@
+ import { nextTick } from 'vue'
+-import { describe, test, expect, beforeEach, vi } from 'vitest'
+-import { mount } from '@vue/test-utils'
++import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
++import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import JobView from '@/views/JobView.vue'
+ import JobBackButton from '@/components/job/JobBackButton.vue'
+ import JobRunSelector from '@/components/job/JobRunSelector.vue'
+ import JobStatusBadge from '@/components/job/JobStatusBadge.vue'
+-import JobControlButtons from '@/components/job/JobControlButtons.vue'
+ import { init_plugins, getMockClusterDataPoller } from '../lib/common'
+ import jobRunning from '../assets/job-running.json'
+ import jobRequeued from '../assets/job-requeued.json'
+@@ -24,9 +23,11 @@ vi.mock('@/composables/DataPoller', () => ({
+ }))
+
+ let router: RouterMock
++enableAutoUnmount(afterEach)
+
+ describe('JobView.vue', () => {
+   beforeEach(() => {
++    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 404 }))
+     router = init_plugins()
+     useRuntimeStore().availableClusters = [
+       {
+@@ -42,6 +43,7 @@ describe('JobView.vue', () => {
+       }
+     ]
+   })
++  afterEach(() => vi.unstubAllGlobals())
+   test('display job details', () => {
+     mockClusterDataPoller.data.value = jobRunning
+     mockClusterDataPoller.loaded.value = true
+@@ -58,21 +60,13 @@ describe('JobView.vue', () => {
+     expect(backButton.text()).toBe('Back to jobs')
+     // Check some jobs fields
+
+-    // User field has RouterLink, so check JobFieldRaw component and props
++    // Account-directory routes are intentionally unavailable in the lab.
+     const userField = wrapper.get('dl div#user').getComponent(JobFieldRaw)
+     expect(userField.props('field')).toBe(jobRunning.user)
+-    expect(userField.props('to')).toEqual({
+-      name: 'user',
+-      params: { cluster: 'foo', user: jobRunning.user }
+-    })
+-
+-    // Account field has RouterLink, so check JobFieldRaw component and props
++    expect(userField.props('to')).toBeUndefined()
+     const accountField = wrapper.get('dl div#account').getComponent(JobFieldRaw)
+     expect(accountField.props('field')).toBe(jobRunning.account)
+-    expect(accountField.props('to')).toEqual({
+-      name: 'account',
+-      params: { cluster: 'foo', account: jobRunning.account }
+-    })
++    expect(accountField.props('to')).toBeUndefined()
+     // Fields without RouterLink should have text directly accessible
+     expect(wrapper.get('dl div#group dd').text()).toBe(jobRunning.group)
+     expect(wrapper.get('dl div#priority dd').text()).toBe(jobRunning.priority.number.toString())
+@@ -214,62 +208,42 @@ describe('JobView.vue', () => {
+       hash: ''
+     })
+   })
+-  test('display job control buttons with permissions', () => {
+-    useRuntimeStore().availableClusters[0].permissions.actions = ['jobs-cancel', 'jobs-hold']
++  test('link to the PAM portal only when it authorizes the exact array index', async () => {
++    const probe = vi.fn().mockResolvedValue({ status: 204 })
++    vi.stubGlobal('fetch', probe)
+     mockClusterDataPoller.data.value = {
+       ...jobRunning,
+-      state: { current: ['PENDING'], reason: 'Priority' }
++      array_job_id: { set: true, infinite: false, number: 1000 },
++      array_task_id: { set: true, infinite: false, number: 0 }
+     }
+     mockClusterDataPoller.loaded.value = true
+-    const wrapper = mount(JobView, {
+-      props: {
+-        cluster: 'foo',
+-        id: 1234
+-      }
+-    })
+-    const controls = wrapper.getComponent(JobControlButtons)
+-    expect(controls.props('cluster')).toBe('foo')
+-    expect(controls.props('id')).toBe(1234)
+-    expect(controls.find('#job-hold-button').exists()).toBe(true)
+-    expect(controls.find('#job-cancel-button').exists()).toBe(true)
++    const wrapper = mount(JobView, { props: { cluster: 'foo', id: 1234 } })
 +    await flushPromises()
-+    expect(router.replace).toHaveBeenCalledWith({ name: 'dashboard', params: { cluster: clusters[0].name } })
-+  })
-+  test.each([{ list: [] }, { list: [{ ...clusters[0], permissions: { actions: [], roles: [] } }] }, { list: clusters }])(
-+    'do not redirect when the list is empty, denied or offers a choice (case %#)',
-+    async ({ list }) => {
-+      mockGatewayAPI.clusters.mockResolvedValueOnce(list)
-+      shallowMount(ClustersView)
-+      await flushPromises()
-+      expect(router.replace).not.toHaveBeenCalled()
-+    }
-+  )
++    expect(probe).toHaveBeenCalledWith('/status/manage/1000_0', expect.objectContaining({
++      method: 'HEAD', redirect: 'manual'
++    }))
++    expect(wrapper.get('a[href="/status/manage/1000_0"]').text()).toBe('Manage job')
+   })
+-  test('hide job control buttons without permissions', () => {
++  test('do not offer job controls when the PAM portal refuses', async () => {
+     mockClusterDataPoller.data.value = jobRunning
+     mockClusterDataPoller.loaded.value = true
+-    const wrapper = mount(JobView, {
+-      props: {
+-        cluster: 'foo',
+-        id: 1234
+-      }
+-    })
+-    expect(wrapper.find('#job-cancel-button').exists()).toBe(false)
++    const wrapper = mount(JobView, { props: { cluster: 'foo', id: 1234 } })
++    await flushPromises()
++    expect(wrapper.find('a[href^="/status/manage/"]').exists()).toBe(false)
+   })
+-  test('hide job control buttons on previous run of requeued job', () => {
+-    useRuntimeStore().availableClusters[0].permissions.actions = ['jobs-cancel', 'jobs-hold']
++  test('do not probe job controls for a previous run', async () => {
+     mockClusterDataPoller.data.value = jobRequeued as unknown as SlurmJobDetail
+     mockClusterDataPoller.loaded.value = true
+-    const wrapper = mount(JobView, {
+-      props: {
+-        cluster: 'foo',
+-        id: 1234,
+-        run: 1
+-      }
+-    })
+-    expect(wrapper.findComponent(JobControlButtons).exists()).toBe(false)
++    const wrapper = mount(JobView, { props: { cluster: 'foo', id: 1234, run: 1 } })
++    await flushPromises()
++    expect(fetch).not.toHaveBeenCalled()
++    expect(wrapper.find('a[href^="/status/manage/"]').exists()).toBe(false)
+   })
+-  test('display held job reason and release button', () => {
+-    useRuntimeStore().availableClusters[0].permissions.actions = ['jobs-hold']
++  test('display held job reason', () => {
+     mockClusterDataPoller.data.value = jobHeld as SlurmJobDetail
+     mockClusterDataPoller.loaded.value = true
+-    const wrapper = mount(JobView, {
+-      props: {
+-        cluster: 'foo',
+-        id: 1234
+-      }
+-    })
++    const wrapper = mount(JobView, { props: { cluster: 'foo', id: 1234 } })
+     expect(wrapper.get('#job-state-reason').text()).toBe('JobHeldAdmin')
+-    expect(wrapper.find('#job-release-button').exists()).toBe(true)
+-    expect(wrapper.find('#job-hold-button').exists()).toBe(false)
+   })
+   test('display job metrics charts for started job', () => {
+     mockClusterDataPoller.data.value = jobRunning

@@ -1,10 +1,17 @@
+[service]
+session_key=/session.key
+
+[jwt]
+key=/jwt.key
+
 [ui]
-host=https://__LAB_SERVER_NAME__/status
-path=/usr/local/share/lab-server/slurm-web-4.2.0-pam-v1
+host=https://__LAB_SERVER_NAME__:8443/status
+path=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v1
 
 [agents]
 url=http://127.0.0.1:5012
 
-# Nginx checks the portal session for every public dashboard request.
+# Nginx only forwards a native JWT minted by the private PAM session endpoint.
+# Browser calls to the built-in anonymous, LDAP and OIDC routes are not exposed.
 [authentication]
 enabled=no

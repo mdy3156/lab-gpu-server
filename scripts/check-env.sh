@@ -45,7 +45,8 @@ for cmd in sbatch srun squeue sinfo sacct scancel sstat scontrol sacctmgr; do
   run command -v "$cmd"
 done
 run sinfo --version
-run dpkg-query -W slurm-wlm slurmdbd slurmrestd mariadb-server postfix bsd-mailx
+run dpkg-query -W 'slurm-smd*' 'slurm-wlm*' mariadb-server postfix bsd-mailx
+if command -v podman >/dev/null; then run podman --version; fi
 run command -v mail
 run stat -fc %T /sys/fs/cgroup
 run lscpu

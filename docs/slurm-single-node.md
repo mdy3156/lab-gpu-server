@@ -4,6 +4,31 @@ Ubuntu 単一ノードでは `/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto
 
 対象は Ubuntu の単一ノードです。リポジトリのルートから `bash scripts/check-env.sh` を実行し、Slurm の版、`slurmd -C` の物理コア・スレッド構成と RealMemory、NVIDIA ドライバーと GPU 枚数を確認します。既存運用中は `scontrol show node` と `scontrol show config` の資源・パス・プラグイン設定も保存してください。
 
+## Slurm 23.11（会計あり）からの更新・復旧手順
+
+単ノード Ubuntu 24.04 (amd64) の Slurm を、`23.11.4` → `25.05.9` → `26.11.0` の順に段階更新します。手順の前提は [SchedMD アップグレードガイド](https://slurm.schedmd.com/upgrades.html) に準拠しています。
+
+### 事前準備
+
+- 実行中・保留中のジョブは強制停止しません。利用者へ新規 `sbatch` の停止を依頼し、`squeue` が空になってから開始してください。
+- パッケージ取得とビルドのため、十分なディスク空き容量と外部通信が必要です。事前ビルド済みパッケージを使う場合は、`root` 所有でバージョン別に配置した `SLURM_PACKAGE_DIR` を指定できます。
+- 更新前の正確なバージョンの `.deb` が `apt` から入手できない場合は、root 管理の `SLURM_PACKAGE_DIR/旧バージョン/` に該当する `.deb` 一式を配置してください。
+- GPU 制限・プリエンプション・メール通知など本番固有の設定は、更新後に実機で確認してください。
+
+### 更新の実行
+
+`/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）、`MANAGE_WEB=yes`、必要に応じ `MANAGE_HUB=no` を設定し、リポジトリ直下で `./setup.sh` を実行します（`sudo` が必要な段階でスクリプトが自動で昇格します）。更新前に、会計・構成・state と一致する旧 `.deb` 群が実行時に表示されるバックアップディレクトリの `slurm-packages/` 以下へ退避されます。
+
+### 失敗時の復旧
+
+- **ジョブ受付の再開前に Web または Hub が失敗した場合** Slurm コアが準備完了（core-ready）であれば、`./setup.sh` を再実行します。
+- **Slurm コア更新の途中で失敗した場合** 画面に表示されたバックアップディレクトリを変数に設定し、以下を実行して直前の会計・状態を復元します。最終段階で会計設定の適用またはジョブ受付の再開に入った場合は、エラーの案内に従い `./setup.sh` で更新を完了してください。
+  ```bash
+  BACKUP_DIR="/var/backups/lab-server/画面に表示されたディレクトリ名"
+  sudo scripts/slurm-packages.sh rollback "$BACKUP_DIR"
+  ```
+- **Web の復元** Web 側は別途バックアップから復元します。旧版（Slurm-web v4）への自動再公開は行いません。
+
 ## 1. 新規導入と既存移行の切り分け
 
 - 新規導入: 事前バックアップは不要。`slurm/accounting.sql` による DB 初期化、`slurm/lab-bootstrap.sacctmgr`、`slurm/lab-policy.sacctmgr` を順に適用する。
@@ -13,7 +38,7 @@ Ubuntu 単一ノードでは `/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto
 
 ### 旧 Slurm からの移行
 
-`/opt/slurm/<version>` の旧 Slurm から Ubuntu パッケージ版への一回限りの移行は、単一ノード・旧パーティション `UP`・旧会計なし・対象パッケージ導入済みが前提です（`apple` 実機での切り替えは未検証）。
+`/opt/slurm/<version>` の旧 Slurm から SchedMD パッケージ版への一回限りの移行は、単一ノード・旧パーティション `UP`・旧会計なしが前提です（`apple` 実機での切り替えは未検証）。
 
 `/etc/lab-server/setup.conf` で Slurm 管理が有効な状態で `./setup.sh` を実行するとコマンドとユニットを照合し、差分・対象ファイル・旧クラスタ名/ノードを表示します。確認で `y` を選ぶと旧パーティションを `INACTIVE` にし、保留を含む全キューが空であることを再確認後、Hub と旧サービスを停止して旧設定・state/spool・unit/CLI 別名の原本をバックアップ配下の `legacy-slurm/` へ退避します（元の `/opt` や spool は残ります）。
 
@@ -23,7 +48,16 @@ Ubuntu 単一ノードでは `/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto
 
 Slurm 段階の失敗時は新サービス停止を条件に旧 unit/CLI とパーティション状態を戻します。新 Slurm 起動確認後の Hub や Web の失敗は `./setup.sh` を再実行します。
 
-手動復旧が必要な時のみ、メンテナンス中に新規投入を止めて全キューが空なのを確認し、Hub と新 `slurmd`・`slurmctld`・`slurmdbd` を停止して新 Slurm の自動起動を無効化します。次に今回の `slurm-deployment.log` で追える `/etc/slurm` バックアップを `scripts/deploy-slurm-config.sh rollback` で復元し（会計 DB は保持）、`legacy-slurm/system-files.tar` を root で `/` に展開して元の unit・起動リンク・クライアントを戻します。その後 `systemctl daemon-reload` を実行して旧 `slurmctld`/`slurmd` を起動し、旧 `scontrol` で `legacy-slurm/partition` ファイルの記録どおり `State=UP` とし、変更していた Hub は既存 README の復旧手順に従ってください。
+旧 22.05（会計なし・独立 `/opt` 構成）からの切替途中で手動復旧が必要な場合のみ、次のコマンドで旧クラスタを復元します。
+`finish`（commit）実行後（`forward-only` 到達後）はロールバックできないため、そのまま新クラスタ側でセットアップを完了させてください。
+`rollback` は新パーティションが `INACTIVE` かつジョブがない状態に限り、新会計データベースに触れず旧 `slurmctld` / `slurmd` とパーティション状態を復元します。
+旧版へ戻した後は、最新の Web サービスを再起動しないでください。
+セキュリティ上、旧 Web は自動公開されないため、必要な場合は対応する旧 Web 配置を復元したうえで別途起動してください。
+
+```bash
+backup=$(sudo scripts/migrate-prefix-slurm.sh pending)
+sudo scripts/migrate-prefix-slurm.sh rollback "$backup/lab-server.toml" "$backup"
+```
 
 ## 2. 事前確認とバックアップ（既存環境のみ）
 

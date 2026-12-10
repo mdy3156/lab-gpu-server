@@ -1,0 +1,175 @@
+import pwd
+import re
+import sys
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from urllib.parse import urlencode
+
+import jwt
+from tornado.testing import AsyncHTTPTestCase
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "config"), str(ROOT / "slurm-web")]
+import portal
+import slurm_actions
+
+KEY = b"test key that is not used outside this process"
+STUDENT, PEER, ADMIN, SUDO = [
+    pwd.struct_passwd((name, "x", uid, uid, "", "/", "/bin/sh"))
+    for uid, name in enumerate(("student", "peer", "admin", "sudoer"), 1001)
+]
+
+
+class PortalTest(AsyncHTTPTestCase):
+    def get_app(self):
+        app = portal.application({"host": "localhost", "admins": ["admin"],
+                                  "lab_hub_job_name": "jupyterhub-singleuser"}, KEY)
+        self.users = {user.pw_name: user for user in (STUDENT, PEER, ADMIN, SUDO)}
+        for name, user in self.users.items():
+            app.settings["sessions"][name] = (name, user.pw_uid, time.monotonic() + 60)
+        for target, kw in (
+            ("pwd.getpwnam", {"side_effect": self.users.__getitem__}),
+            ("pwd.getpwall", {"side_effect": lambda: list(self.users.values())}),
+            ("pwd.getpwuid", {"side_effect": {u.pw_uid: u for u in self.users.values()}.__getitem__}),
+            ("grp.getgrnam", {"return_value": SimpleNamespace(gr_gid=27)}),
+            ("os.getgrouplist", {"side_effect": lambda user, gid: [gid, 27] if user == "sudoer" else [gid]}),
+        ):
+            patcher = patch(target, **kw)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return app
+
+    def request(self, path, user="student", method="GET"):
+        # The portal must ignore caller-controlled authentication headers.
+        return self.fetch(path, method=method, follow_redirects=False, headers={
+            "Cookie": f"{portal.COOKIE}={user}", "Authorization": "Bearer forged",
+            "X-Remote-User": "admin",
+        })
+
+    def test_private_token_and_public_session(self):
+        for user, groups in (
+            ("student", ["lab-portal-user", "lab-portal-uid-1001"]),
+            ("admin", ["lab-portal-user", "lab-portal-uid-1003", "lab-portal-admin"]),
+            ("sudoer", ["lab-portal-user", "lab-portal-uid-1004", "lab-portal-admin"]),
+        ):
+            private = self.request("/slurm-session", user)
+            self.assertEqual(private.code, 204)
+            self.assertEqual(private.body, b"")
+            token = private.headers["Authorization"].removeprefix("Bearer ")
+            claims = jwt.decode(token, KEY, algorithms=["HS256"], audience="slurm-web")
+            self.assertEqual((claims["sub"], claims["groups"]), (user, groups))
+            self.assertEqual(claims["exp"] - claims["iat"], 60)
+            public = self.request("/status/api/pam/session", user)
+            self.assertEqual(public.code, 200)
+            self.assertEqual(portal.json.loads(public.body), {"login": user})
+            self.assertNotIn("Authorization", public.headers)
+        for path in ("/slurm-session", "/status/api/pam/session"):
+            self.assertEqual(self.request(path, "missing").code, 401)
+
+    def test_case_collision_invalidates_session(self):
+        self.users["Student"] = pwd.struct_passwd(("Student", "x", 4444, 4444, "", "/", "/bin/sh"))
+        self.assertEqual(self.request("/slurm-session").code, 401)
+
+    def test_direct_detail_scope_exactness_and_escaping(self):
+        own = "21|1001|2026-01-01T00:00:00|PENDING"
+        peer = "22|1002|2026-01-01T00:00:00|RUNNING"
+        task = "23_0|1001|2026-01-01T00:00:00|PENDING"
+        ambiguous = "24|1001|2026-01-01T00:00:00|PENDING"
+        rows = {21: own, 22: peer, "23_0": task}
+
+        async def run(*args, owner):
+            if args[-1] == "--version":
+                return "slurm 23.11.4"
+            job_id = next((arg.split("=")[1] for arg in args if arg.startswith("--jobs=")), "")
+            if job_id:
+                key = int(job_id) if job_id.isdecimal() else job_id
+                return rows[key] + "|<script> | title"
+            return "\n".join((*rows.values(), ambiguous, ambiguous))
+
+        with patch.object(slurm_actions, "slurm", new=AsyncMock(side_effect=run)) as run_mock:
+            missing = self.request("/status/manage/99")
+            for job_id in ("22", "23", "24"):
+                denied = self.request(f"/status/manage/{job_id}")
+                self.assertEqual((denied.code, denied.body), (404, missing.body))
+                self.assertEqual(self.request(f"/status/manage/{job_id}", method="HEAD").code, 404)
+            for call in run_mock.call_args_list:
+                if call.args[-1] == "--version":
+                    continue
+                self.assertNotIn("--jobs=", " ".join(call.args))
+                self.assertIn("--user=1001", call.args)
+                self.assertEqual(call.kwargs["owner"], STUDENT)
+            response = self.request("/status/manage/21")
+            self.assertEqual(response.code, 200)
+            self.assertIn(b"&lt;script&gt; | title", response.body)
+            self.assertNotIn(b"<script>", response.body)
+            self.assertEqual(self.request("/status/manage/23_0", method="HEAD").code, 204)
+            self.assertEqual(self.request("/status/manage/22", "admin").code, 200)
+            self.assertNotIn("--user=1003", run_mock.call_args.args)
+            self.assertEqual(run_mock.call_args.kwargs["owner"], ADMIN)
+
+    def test_cancel_uses_exact_task_and_job_owner_after_recheck(self):
+        for version, selector, tail, expected in (
+            ("23.11.4", "23_0", "", ("23_0",)),
+            ("26.11.0", "23_0", "|s0000000000001", ("23_0",)),
+            ("26.11.0", "25", "|s0000000000003", ("s0000000000003",)),
+        ):
+            with self.subTest(version=version, selector=selector, tail=tail):
+                self.check_cancel(version, selector, tail, expected)
+
+    def check_cancel(self, version, selector, tail, expected):
+        row = f"{selector}|1002|2026-01-01T00:00:00|PENDING{tail}"
+        cancel_state = "PENDING"
+
+        async def run(*args, owner):
+            if args[-1] == "--version":
+                return f"slurm {version}"
+            if args[0] == "/usr/bin/scancel":
+                return ""
+            if "--states=all" in args:
+                return f"{selector}|{cancel_state}"
+            return row + "|held task" if any(arg.startswith("--jobs=") for arg in args) else row
+
+        path = "/status/manage/" + selector
+        with (patch.object(slurm_actions, "slurm", new=AsyncMock(side_effect=run)) as run_mock,
+              patch.object(portal.PortalHandler, "verify_password", new=AsyncMock(return_value=True)) as pam,
+              patch.object(slurm_actions.asyncio, "sleep", new=AsyncMock())):
+            confirmation = self.request(path, "admin")
+            xsrf = re.search(rb'name="_xsrf" value="([^"]+)', confirmation.body)[1].decode()
+            stamp = re.search(rb'name="stamp" value="([^"]+)', confirmation.body)[1].decode()
+            xsrf_cookie = confirmation.headers["Set-Cookie"].split(";", 1)[0]
+
+            def cancel(token, user):
+                return self.fetch(path, method="POST", follow_redirects=False, headers={
+                    "Cookie": f"{portal.COOKIE}={user}; {xsrf_cookie}", "Origin": "https://localhost",
+                }, body=urlencode({"_xsrf": xsrf, "stamp": token, "password": "pw", "action": "cancel"}))
+
+            self.assertEqual(cancel(stamp, "student").code, 404)
+            self.assertEqual(cancel("stale", "admin").code, 409)
+            if tail:
+                original = row
+
+                async def change_after_auth(*_):
+                    nonlocal row
+                    row = row.replace(tail.split("|")[1], "s0000000000009")
+                    return True
+
+                pam.side_effect = change_after_auth
+                self.assertEqual(cancel(stamp, "admin").code, 409)
+                pam.side_effect = None
+                row = original
+            self.assertFalse(any(call.args[0] == "/usr/bin/scancel" for call in run_mock.call_args_list))
+            refused = cancel(stamp, "admin")
+            self.assertEqual(refused.code, 409)
+            self.assertIn(b"Slurm did not confirm cancellation", refused.body)
+            cancel_state = "CANCELLED"
+            self.assertEqual(cancel(stamp, "admin").code, 303)
+            mutation = next(call for call in reversed(run_mock.call_args_list) if call.args[0] == "/usr/bin/scancel")
+            self.assertEqual(mutation.args, ("/usr/bin/scancel", *expected))
+            self.assertEqual(mutation.kwargs["owner"], PEER)
+
+
+if __name__ == "__main__":
+    unittest.main()

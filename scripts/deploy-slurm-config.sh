@@ -2,8 +2,8 @@
 # Deploy the four reviewed files during a maintenance window.
 set -euo pipefail
 
-usage() { echo "Usage: $0 {diff CANDIDATE|apply CANDIDATE|rollback BACKUP}" >&2; exit 2; }
-[[ $# == 2 && -d $2 ]] || usage
+usage() { echo "Usage: $0 {diff CANDIDATE|apply CANDIDATE [REVIEWED_SNAPSHOT]|rollback BACKUP}" >&2; exit 2; }
+[[ ( $# == 2 || ( $# == 3 && $1 == apply ) ) && -d $2 ]] || usage
 action=$1
 source_dir=$(realpath -- "$2")
 live=/etc/slurm
@@ -61,6 +61,19 @@ done
 install -d -m 0700 "$backups"
 exec 9>"$backups/.lock"
 flock -x 9
+# A setup run may have waited for approval since it backed up and displayed the
+# site configuration. Compare again under the deployment lock before writing.
+if [[ $# == 3 ]]; then
+    for file in "${files[@]}"; do
+        reviewed=$3/$file
+        current=$live/$file
+        if [[ ! -e $reviewed && ! -L $reviewed && ! -e $current && ! -L $current ]]; then continue; fi
+        [[ -f $reviewed && -f $current && ! -L $reviewed && ! -L $current ]] &&
+            cmp -s "$reviewed" "$current" &&
+            [[ $(stat -c '%u:%g:%a' "$reviewed") == "$(stat -c '%u:%g:%a' "$current")" ]] ||
+            fail "Configuration changed after review: $current. Review the new diff before retrying."
+    done
+fi
 [[ -d "$live" ]] || install -d -m 0755 "$live"
 work=$(mktemp -d "$live/.deploy.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT

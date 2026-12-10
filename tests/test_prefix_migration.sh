@@ -38,6 +38,7 @@ SH
 cat > "$old/bin/scontrol" <<'SH'
 #!/bin/bash
 case "$1 $2" in
+ '-V ') echo 'slurm 22.05.2';;
  'show config') cat <<CFG
 SLURM_CONF = /opt/slurm/22.05.2/etc/slurm.conf
 AccountingStorageType = accounting_storage/none
@@ -91,6 +92,12 @@ cmp /var/spool/slurm/state/job_state "$2/legacy-slurm/state/job_state"
 if [[ -e /root/new-live ]]; then touch /root/services/slurmctld; exit 1; fi
 test ! -e /root/fail
 SH
+cat > /root/repo/scripts/slurm-packages.sh <<'SH'
+#!/bin/sh
+case "$1" in ready) exit 0 ;; *) exit 1 ;; esac
+SH
+chmod 755 /root/repo/scripts/slurm-packages.sh
+cp /usr/sbin/slurmd "$old/sbin/slurmd"
 run() {
     install -d -m 0700 "/var/backups/lab-server/$2"
     bash /root/repo/scripts/migrate-prefix-slurm.sh "$1" /root/settings.toml "/var/backups/lab-server/$2"
@@ -118,7 +125,7 @@ touch /root/services/jupyterhub
 run apply success
 test "$(readlink -f /usr/local/bin/scontrol)" = /usr/bin/scontrol
 test -s /var/backups/lab-server/success/legacy-slurm/system-files.tar
-grep -qx 'GresTypes=gpu,mps' /var/backups/lab-server/success/legacy-slurm/etc/slurm.conf
+tar -xOf /var/backups/lab-server/success/legacy-slurm/prefix.tar 22.05.2/etc/slurm.conf | grep -qx 'GresTypes=gpu,mps'
 tar -C / -xpf /var/backups/lab-server/success/legacy-slurm/system-files.tar
 echo UP >/root/partition
 touch /root/services/{jupyterhub,slurmd,slurmctld} /root/new-live

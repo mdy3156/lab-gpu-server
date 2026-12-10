@@ -50,8 +50,8 @@ sudoedit /etc/lab-server/setup.conf
 
 主な項目は次のとおりです（シェル引用符なしの値で記述します）。
 
-- **`MANAGE_SLURM=auto|yes|no`**: `auto` は `sinfo` と `normal` QoS が稼働中かつ `SLURM_USERS` 未指定なら既存 Slurm を維持し、それ以外はローカル Slurm を管理します。`yes` はユーザー関連付けを含めて管理、`no` は既存 Slurm（`sinfo` と `normal` QoS が前提）を維持します。
-- **`MANAGE_WEB=yes|no`**、**`MANAGE_HUB=yes|no`**、**`PORTAL_USERS`** と **TLS 設定（`LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`）**: `MANAGE_WEB=yes` で JupyterHub と同じ Nginx HTTPS (443) 上のダッシュボードを管理します。ホスト名や TLS パスを空にすると、既存の Web 設定（`/etc/lab-server/web.conf`）や Nginx vhost の既設定を再利用します。一部ユーザーのみ閲覧を許可する場合は `PORTAL_USERS` に空白区切りで指定します（既定の Hub ログイン制限がある場合やカスタム認証では指定必須）。JupyterHub は現状のまま維持されますが、将来 Hub を停止した後は `MANAGE_HUB=no`（既定 `yes`）で Hub を再起動・導入せずに `./setup.sh` を実行できます。
+- **`MANAGE_SLURM=auto|yes|no`**: `auto` は `sinfo` と `normal` QoS が稼働中で、`SLURM_USERS` が未指定、ダッシュボード用の版更新・中断した更新の再開も不要なら既存 Slurm を維持し、それ以外はローカル Slurm を管理します。`yes` はユーザー関連付けを含めて管理、`no` は既存 Slurm（`sinfo` と `normal` QoS が前提）を維持します。
+- **`MANAGE_WEB=yes|no`**、**`MANAGE_HUB=yes|no`**、**`PORTAL_USERS`** と **TLS 設定（`LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`）**: `MANAGE_WEB=yes` でダッシュボードの HTTPS 設定を管理します。ホスト名や TLS パスを空にすると、既存の Web 設定（`/etc/lab-server/web.conf`）や Nginx vhost の既設定を再利用します。一部ユーザーのみ閲覧を許可する場合は `PORTAL_USERS` に空白区切りで指定します（既定の Hub ログイン制限がある場合やカスタム認証では指定必須）。JupyterHub は現状のまま維持されますが、将来 Hub を停止した後は `MANAGE_HUB=no`（既定 `yes`）で Hub を再起動・導入せずに `./setup.sh` を実行できます。
 - **`SLURM_USERS`・`SSH_USERS`・`ENABLE_SSH=yes|no`**: Slurm へ登録する Linux ユーザー、SSH の UID 単位制限を適用する学生ユーザー、`openssh-server` の有効化を指定します。
 - **`SMTP_HOST`・`SMTP_PORT`・`SMTP_WRAPPER`・`SMTP_SASL`**: 大学確認済みの SMTP リレーを設定します（空欄なら変更しません）。`SMTP_SASL=yes` を使う場合は、root 所有・`0600` の専用資格ファイル `/etc/postfix/lab-sasl-passwd` に `[host]:port ユーザー名:パスワード` を保存しておきます。個人の `~/.slurm/defaults` はそのまま残ります。
 
@@ -118,14 +118,16 @@ idle_timeout_seconds = 0
 
 ## ネットワークと HTTPS（Nginx）
 
-- 既存の JupyterHub 用 Nginx HTTPS (443) 上に Slurm-web 4.2.0 (`/status/`) とハードウェア監視 (`/status/hardware/`) を統合公開します（旧 `/hub/status/` 以下は新 URL へ転送されます）。
+- **ダッシュボード** Slurm 26.11.0 と Slurm-web 8.0.0 を連携し、既存証明書・8443 番ポートで稼働状況とハードウェア監視を提供します。
 - セットアップ、アクセス制御、独立ポータルによる Linux PAM 認証、バックアップと復元の手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
 
 ホストのファイアウォールと大学側の経路で HTTPS・SSH の接続元を制限します。Hub 内部 API、single-user サーバーの動的ポート、Slurm と DB のサービスは利用者端末へ公開しません。
 
 ## 検証実績と現場での確認事項
 
-- **検証済み（使い捨て Ubuntu 24.04・物理 GPU なし環境）**:
+- 使い捨ての Ubuntu 24.04 (amd64) 環境で、Slurm 23.11.4 → 25.05.9 → 26.11.0 の二段更新と、会計 DB・パッケージの復元を別々に実施して検証しました。
+- Slurm-web 8.0.0 について、実際の PAM・Nginx・MariaDB・ジョブを用いて学生本人および管理者によるジョブ停止を `sacct` の `CANCELLED` まで確認し、Chromium でも 443 から 8443 経由で学生・管理者の一覧・履歴・操作範囲・ログアウトを確認しました。
+- **従来版で検証済み（使い捨て Ubuntu 24.04・物理 GPU なし環境）**:
   - Slurm 23.11.4 / MUNGE / MariaDB / slurmdbd での DB 初期化・QoS 設定の反復確認
   - テスト学生アカウントによる CPU / GPU キュー投入・取消・`sacct` 会計確認
   - CPU 1枠のテスト環境での `background` プリエンプションおよび `normal` 実行確認
@@ -136,4 +138,4 @@ idle_timeout_seconds = 0
   - Python 3.12 / JupyterHub 6.2 / BatchSpawner 1.3 での Hub 初期化・ジョブ生成テスト
 - **現場未検証・本番環境で確認すべき項目**:
   - 実機 GPU 環境での新版全体の動作確認（GPU 隔離、GPU 各枚数割当、同一ユーザー共有、Notebook、Python 仮想環境、Web からのジョブ操作・ハードウェア監視表示を含む）
-  - 実 PAM / SSH 認証、実機でのダッシュボード（独立ポータル PAM 認証、実機未適用）の動作、大学 VPN 経由アクセスと SMTP 通知、実環境でのアイドル終了動作
+  - OS 再起動時の systemd 制御、実機での PAM / SSH 認証とダッシュボード（独立ポータル PAM 認証、実機未適用）の動作、大学 VPN 経由アクセスと SMTP 通知、実環境でのアイドル終了動作

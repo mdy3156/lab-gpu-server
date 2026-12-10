@@ -7,15 +7,23 @@ import pwd
 import secrets
 import time
 
+import jwt
 import pamela
 from tornado import httpserver, netutil, web
 
-from slurm_actions import JobActions
+from slurm_actions import JOB_ID, JobActions, is_admin
 
 BASE = "/status/"
 COOKIE = "lab_portal_session"
 SESSION_SECONDS = 8 * 3600
 SERVICE = "lab-slurm-web"
+JWT_KEY = Path("/etc/lab-server/slurm-web-keys/jwt.key")
+
+
+def compatible_login(name):
+    # The native own-job scope compares owner names case-insensitively.
+    return (name.isascii() and name == name.lower() and
+            not any(entry.pw_name != name and entry.pw_name.lower() == name for entry in pwd.getpwall()))
 
 
 class PortalHandler(web.RequestHandler):
@@ -41,7 +49,8 @@ class PortalHandler(web.RequestHandler):
         if entry:
             name, uid, until = entry
             try:
-                if until > time.monotonic() and pwd.getpwnam(name).pw_uid == uid:
+                if (until > time.monotonic() and pwd.getpwnam(name).pw_uid == uid
+                        and compatible_login(name)):
                     return name
             except KeyError:
                 pass
@@ -66,7 +75,7 @@ class PortalHandler(web.RequestHandler):
         def verify():
             try:
                 login = pwd.getpwnam(username)
-                if login.pw_uid == 0 or login.pw_name != username:
+                if login.pw_uid == 0 or login.pw_name != username or not compatible_login(username):
                     return False
                 pamela.authenticate(username, password, service=SERVICE)
                 pamela.check_account(username, service=SERVICE)
@@ -85,6 +94,32 @@ class PortalHandler(web.RequestHandler):
 class Session(PortalHandler):
     def get(self):
         self.set_status(204 if self.current_user else 401)
+
+
+class SlurmSession(PortalHandler):
+    def get(self):
+        if not self.current_user:
+            self.set_status(401)
+            return
+        login = pwd.getpwnam(self.current_user)
+        groups = ["lab-portal-user", f"lab-portal-uid-{login.pw_uid}"]
+        if is_admin(login, self.admin_users):
+            groups.append("lab-portal-admin")
+        now = int(time.time())
+        token = jwt.encode(
+            dict(sub=login.pw_name, groups=groups, aud="slurm-web", iat=now, exp=now + 60),
+            self.settings["jwt_key"], algorithm="HS256",
+        )
+        self.set_header("Authorization", "Bearer " + token)
+        self.set_status(204)
+
+
+class BrowserSession(PortalHandler):
+    def get(self):
+        if not self.current_user:
+            self.set_status(401)
+            return
+        self.write({"login": self.current_user})
 
 
 class Login(PortalHandler):
@@ -122,16 +157,25 @@ class Job(JobActions, PortalHandler):
     pass
 
 
-async def main():
-    config = json.loads(Path("/etc/lab-server/portal.json").read_text())
-    app = web.Application([
+def application(config, jwt_key):
+    return web.Application([
         (r"/session", Session),
+        (r"/slurm-session", SlurmSession),
+        (BASE + "api/pam/session", BrowserSession),
         (BASE + "auth/login", Login),
         (BASE + "auth/logout", Logout),
-        (BASE + r"manage/([1-9][0-9]{0,9}(?:_[0-9]{1,10})?)", Job),
-    ], **config, login_url=BASE+"auth/login", xsrf_cookies=True,
+        (BASE + rf"manage/({JOB_ID})", Job),
+    ], **config, jwt_key=jwt_key, login_url=BASE+"auth/login", xsrf_cookies=True,
         xsrf_cookie_kwargs=dict(path=BASE, secure=True, httponly=True, samesite="Strict"),
         template_path=str(Path(__file__).parent), pam_slots=asyncio.Semaphore(4), sessions={})
+
+
+async def main():
+    config = json.loads(Path("/etc/lab-server/portal.json").read_text())
+    jwt_key = JWT_KEY.read_bytes()
+    if not jwt_key:
+        raise ValueError("Slurm-web signing key is empty")
+    app = application(config, jwt_key)
     sock = netutil.bind_unix_socket("/run/lab-portal/auth.sock", mode=0o660)
     httpserver.HTTPServer(app, max_body_size=16*1024).add_socket(sock)
     await asyncio.Event().wait()

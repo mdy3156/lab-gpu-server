@@ -1,4 +1,4 @@
-CgroupPlugin=autodetect
+CgroupPlugin=cgroup/v2
 ConstrainCores=yes
 ConstrainRAMSpace=yes
 ConstrainSwapSpace=yes

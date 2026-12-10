@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Pinned Rackslab v8 amd64 images for Ubuntu 24.04. Only the gateway has an
+# Nginx socket. The agent shares the unprivileged Slurm REST reader's host UID.
+set -euo pipefail
+agent=ghcr.io/rackslab/slurm-web-agent@sha256:df098e0f7e44ebeb22aa5b5501ca9f9abc750210424c6069e326562c4de0eea5
+gateway=ghcr.io/rackslab/slurm-web-gateway@sha256:275ba820b2adbfdef86696dfc549f1419c5b1d49420676bdc43aa6091b84600a
+if [[ ${1:-} == pull ]]; then
+    for image in "$agent" "$gateway"; do
+        podman image exists "$image" || podman pull "$image"
+    done
+    exit
+fi
+reader=$(id -u slurm-web)
+group=$(id -g slurm-web)
+args=(--rm --pull=never --sdnotify=conmon --read-only --cap-drop=all --security-opt=no-new-privileges
+      --env SLURMWEB_WORKERS=1 --volume /etc/lab-server/slurm-web-keys/jwt.key:/jwt.key:ro)
+case ${1:-} in
+    agent)
+        exec podman run "${args[@]}" --name lab-slurm-web-agent --network none --user "$reader:$group" \
+            --volume /etc/slurm-web/agent.ini:/etc/slurm-web/agent.ini:ro \
+            --volume /etc/slurm-web/policy.ini:/etc/slurm-web/policy.ini:ro \
+            --volume /etc/lab-server/portal/agent_wsgi.py:/usr/share/slurm-web/wsgi/agent/slurm-web-agent.py:ro \
+            --volume /run/lab-slurmrestd:/run/lab-slurmrestd:ro "$agent" ;;
+    gateway)
+        ui=$(sed -n 's/^path=//p' /etc/slurm-web/gateway.ini)
+        [[ $ui =~ ^/usr/local/share/lab-server/slurm-web-[a-zA-Z0-9.-]+$ && -s $ui/index.html ]]
+        exec podman run "${args[@]}" --name lab-slurm-web-gateway --network container:lab-slurm-web-agent \
+            --user "$reader:$(getent group www-data | cut -d: -f3)" --group-add "$group" \
+            --env SLURMWEB_BIND=unix:/run/lab-slurm-web/gateway.sock --env GUNICORN_CMD_ARGS=--umask=0o007 \
+            --volume /etc/slurm-web/gateway.ini:/etc/slurm-web/gateway.ini:ro \
+            --volume /etc/lab-server/slurm-web-keys/session.key:/session.key:ro \
+            --volume "$ui:$ui:ro" --volume /run/lab-slurm-web:/run/lab-slurm-web "$gateway" ;;
+    *) exit 2 ;;
+esac

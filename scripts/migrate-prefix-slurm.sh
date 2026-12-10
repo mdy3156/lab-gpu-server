@@ -4,7 +4,12 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 die() { echo "$*" >&2; exit 1; }
-[[ $EUID == 0 && $# == 3 && ( $1 == check || $1 == apply ) ]] || exit 2
+handoff=/var/lib/lab-server/slurm-legacy-cutover-in-progress
+if [[ ${1:-} == pending ]]; then
+    if [[ -f $handoff ]]; then cat "$handoff"; fi
+    exit
+fi
+[[ $EUID == 0 && $# == 3 && ( $1 == check || $1 == apply || $1 == finish || $1 == rollback ) ]] || exit 2
 mode=$1 config=$2 backup=$(realpath -- "$3")
 [[ ${backup%/*} == /var/backups/lab-server && $(stat -c %u:%a "${backup%/*}") == 0:700 &&
    $(stat -c %u:%a "$backup") == 0:700 ]] || die "setup.sh の root 専用バックアップ先が必要です。"
@@ -12,25 +17,79 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 [[ -z ${SLURM_CONF:-} || $SLURM_CONF == /etc/slurm/slurm.conf ]] || die "環境変数 SLURM_CONF の参照先を確認してください。"
 prop() { systemctl show --value -p "$1" "$2.service"; }
 active() { systemctl is-active --quiet "$1"; }
+if [[ $mode == finish || $mode == rollback ]]; then
+    snap=$backup/legacy-slurm
+    [[ -f $handoff && $(<"$handoff") == "$backup" && -f $snap/system-files.tar ]] ||
+        die 'No matching archived legacy cutover.'
+    read -r part status < "$snap/partition"
+    if [[ $mode == finish ]]; then
+        "$root/scripts/slurm-packages.sh" ready
+        [[ -f $snap/new-core-ready ]] || die 'Validate the new cluster through setup first.'
+        live_part=$(/usr/bin/scontrol show partition -o)
+        [[ $live_part == *" State=INACTIVE"* || ( -f $snap/forward-only && $live_part == *" State=UP"* ) ]] ||
+            die 'The new partition is not gated.'
+        touch "$snap/forward-only"
+        sed -E "/^PartitionName=$part /{s/(^|[[:space:]])State=[^[:space:]]+/ /; s/$/ State=$status/;}" \
+            /etc/slurm/slurm.conf > "$snap/reopened.conf"
+        gated_conf=$(mktemp /etc/slurm/.lab-legacy.XXXXXX)
+        install -m0644 "$snap/reopened.conf" "$gated_conf"
+        mv -fT "$gated_conf" /etc/slurm/slurm.conf
+        /usr/bin/scontrol update "PartitionName=$part" "State=$status"
+        mv "$handoff" "$snap/completed"
+        exit
+    fi
+    [[ ! -f $snap/forward-only ]] || die 'The new cluster may already have received jobs. Finish setup forward.'
+    read -r -p 'Restore the archived independent legacy cluster and leave the new accounting database untouched? [y/N] ' confirm
+    [[ $confirm == [yY] ]] || die 'Legacy rollback cancelled.'
+    oldconf=$(awk '$1=="SLURM_CONF" {print $3}' "$snap/effective.conf")
+    [[ $oldconf =~ ^/opt/slurm/[a-zA-Z0-9._-]+/etc/slurm.conf$ ]] || die 'Invalid archived legacy config path.'
+    if active slurmctld; then
+        case $(prop ExecStart slurmctld) in
+            *"path=${oldconf%/etc/slurm.conf}/sbin/slurmctld "*)
+                SLURM_CONF="$oldconf" "${oldconf%/etc/slurm.conf}/bin/scontrol" update "PartitionName=$part" "State=$status"
+                mv "$handoff" "$snap/rolled-back"
+                exit ;;
+            *'path=/usr/sbin/slurmctld '*)
+                [[ $(/usr/bin/scontrol show partition -o) == *" State=INACTIVE"* ]] || die 'The new cluster is not gated.'
+                jobs=$(/usr/bin/squeue --local --all --noheader -o %i)
+                [[ -z $jobs ]] || die 'Refusing to discard jobs.' ;;
+            *) die 'Cannot identify the running controller.' ;;
+        esac
+    fi
+    for unit in lab-slurm-web-gateway lab-slurm-web-agent lab-slurmrestd slurmd slurmctld slurmdbd; do
+        if active "$unit"; then systemctl stop "$unit"; fi
+    done
+    if systemctl is-enabled --quiet slurmdbd; then systemctl disable slurmdbd; fi
+    if [[ -d /etc/slurm ]]; then
+        new_config=$(mktemp -d "$snap/new-config.XXXXXX")
+        mv /etc/slurm "$new_config/"
+    fi
+    for unit in slurmd slurmctld; do rm -f "/etc/systemd/system/multi-user.target.wants/$unit.service"; done
+    tar -C / -xpf "$snap/system-files.tar"
+    systemctl daemon-reload
+    systemctl start slurmctld slurmd
+    SLURM_CONF="$oldconf" "${oldconf%/etc/slurm.conf}/bin/scontrol" update "PartitionName=$part" "State=$status"
+    mv "$handoff" "$snap/rolled-back"
+    echo 'Legacy cluster restored. Restore the matching web deployment before restarting Web.'
+    exit
+fi
 start=$(prop ExecStart slurmctld)
 [[ $start =~ path=(/opt/slurm/[a-zA-Z0-9._-]+)/sbin/slurmctld[[:space:]] ]] ||
     die "旧コントローラが /opt/slurm/<version> 配下の単一ノード構成か確認してください。"
 prefix=${BASH_REMATCH[1]}
+[[ $("$prefix/bin/scontrol" -V) == "slurm 22.05."* ]] ||
+    die "This independent cutover only accepts the preserved legacy 22.05 installation."
 units=(slurmctld slurmd)
 files=()
 for unit in "${units[@]}"; do
     fragment=/etc/systemd/system/$unit.service
     [[ $(prop FragmentPath "$unit") == "$fragment" && -f $fragment &&
        -z $(prop DropInPaths "$unit") && $(prop ExecStart "$unit") == *"path=$prefix/sbin/$unit "* &&
-       -f /usr/lib/systemd/system/$unit.service && -x /usr/sbin/$unit ]] && active "$unit" ||
-        die "$unit の既存ユニット・起動状態・Ubuntu パッケージを確認してください。"
+       -x $prefix/sbin/$unit ]] && active "$unit" ||
+        die "$unit の既存ユニット・起動状態・旧バイナリを確認してください。"
     files+=("$fragment")
     wants=/etc/systemd/system/multi-user.target.wants/$unit.service
     if [[ -L $wants ]]; then files+=("$wants"); elif [[ -e $wants ]]; then die "$wants を確認してください。"; fi
-done
-for package in slurm-client slurmctld slurmd slurmdbd; do
-    [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) == installed ]] ||
-        die "移行前に Ubuntu パッケージ $package の導入状況を確認してください。"
 done
 if active slurmdbd || [[ -e /etc/slurm/slurm.conf || -L /etc/slurm/slurm.conf || -e /etc/slurm/slurmdbd.conf ]]; then
     die "既存のパッケージ設定または会計デーモンがあります。両クラスタの設定を確認してください。"
@@ -40,7 +99,9 @@ aliases=()
 for bin in "$prefix"/{bin,sbin}/*; do
     name=${bin##*/}
     pkg=/usr/${bin#"$prefix/"}
-    [[ -x $bin && -f $pkg && -x $pkg ]] || continue
+    [[ -x $bin ]] || continue
+    # Only commands explicitly shipped by the managed install can shadow its PATH.
+    case $name in scontrol|sacctmgr|sbatch|srun|squeue|sinfo|sacct|scancel|sstat|slurmd|slurmctld|slurmdbd|slurmrestd) ;; *) continue ;; esac
     for dir in /usr/local/bin /usr/local/sbin; do
         entry=$dir/$name
         if [[ -e $entry || -L $entry ]]; then
@@ -86,7 +147,7 @@ echo "GPU は1枚単位、ジョブ番号は新クラスタで管理します。
 printf '切り替えるファイル: %s\n' "${files[@]}"
 if [[ $mode == check ]]; then
     preview=$backup/slurm-preview
-    PATH=/usr/sbin:/usr/bin:$PATH LAB_SERVER_CONFIG="$config" python3 "$root/scripts/generate-slurm-config-single-node.py" "$preview"
+    PATH=$prefix/sbin:/usr/sbin:/usr/bin:$PATH LAB_SERVER_CONFIG="$config" python3 "$root/scripts/generate-slurm-config-single-node.py" "$preview"
     for file in slurm.conf gres.conf cgroup.conf; do
         existing=$prefix/etc/$file
         [[ -f $existing ]] || existing=/dev/null
@@ -99,7 +160,9 @@ snap=$backup/legacy-slurm
 mkdir -m 0700 "$snap"
 printf '%s\n' "$settings" > "$snap/effective.conf"
 printf '%s %s\n' "$part" "$status" > "$snap/partition"
-cp -a "$prefix/etc" "$snap/etc"
+# Retain the old binaries/plugins as well as configuration for rollback.
+tar -C "${prefix%/*}" -cpf "$snap/prefix.tar" "${prefix##*/}"
+tar -tf "$snap/prefix.tar" > "$snap/prefix-files"
 tar -C / -cpf "$snap/system-files.tar" "${files[@]#/}"
 modified=0
 gated=0
@@ -124,6 +187,7 @@ rollback() {
         systemctl start slurmctld slurmd
         for _ in {1..15}; do
             if old scontrol update "PartitionName=$part" "State=$status"; then
+                if [[ -f $handoff && $(<"$handoff") == "$backup" ]]; then rm -f "$handoff"; fi
                 echo "旧クラスタ $cluster の $part を $status に戻しました。" >&2
                 exit "$rc"
             fi
@@ -135,6 +199,13 @@ rollback() {
 }
 trap rollback EXIT
 trap 'exit 1' HUP INT TERM
+if [[ ${LAB_SLURM_DEFER_OPEN:-0} == 1 ]]; then
+    [[ -d /var/lib/lab-server ]] || install -d -m0755 /var/lib/lab-server
+    flag=$(mktemp /var/lib/lab-server/.slurm-legacy.XXXXXX)
+    printf '%s\n' "$backup" > "$flag"
+    ln "$flag" "$handoff"
+    rm -f "$flag"
+fi
 gated=1
 old scontrol update "PartitionName=$part" State=INACTIVE
 empty_queue
@@ -150,6 +221,13 @@ for ((i=0; i<${#aliases[@]}; i+=2)); do
     ln -sfnT -- "${aliases[i+1]}" "${aliases[i]}"
 done
 systemctl daemon-reload
+# Native packages are staged while the old cluster is still live; only now
+# install them, after it is stopped and the old state is preserved.
+pkg=$root/scripts/slurm-packages.sh
+if ! "$pkg" ready; then
+    [[ -f $backup/slurm-packages/ready ]] || "$pkg" stage "$backup"
+    "$pkg" apply "$backup"
+fi
 for unit in "${units[@]}"; do
     [[ $(prop ExecStart "$unit") == *"path=/usr/sbin/$unit "* ]] || die "$unit の起動先を確認してください。"
 done
