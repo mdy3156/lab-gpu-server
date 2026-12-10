@@ -20,6 +20,31 @@ fi
 mkdir -- "$1"
 trap 'rm -f -- "$1"/{gateway.ini,agent.ini,policy.ini,lab-slurm-web.conf}; rmdir -- "$1"' ERR
 sed "s|__LAB_SERVER_NAME__|$name|g" "$root/slurm-web/gateway.ini.template" > "$1/gateway.ini"
-sed -e "s|__LAB_SERVER_NAME__|$name|g" -e "s|__LAB_SERVER_TLS_CERT__|$cert|g" \
-    -e "s|__LAB_SERVER_TLS_KEY__|$key|g" "$root/nginx/slurm-web.conf.template" > "$1/lab-slurm-web.conf"
+# Keep the vhost's network rules and any prior dashboard allowlist cumulative.
+python3 - "$root/nginx/slurm-web.conf.template" > "$1/lab-slurm-web.conf" <<'PYACL'
+import ipaddress
+import re
+import sys
+from pathlib import Path
+
+acl = Path("/etc/nginx/lab-status-vpn-allow.conf")
+rules = ["    default 0;"]
+if acl.exists() or acl.is_symlink():
+    rules = ["    default 1;"]
+    for line in acl.read_text().splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        if re.fullmatch(r"deny\s+all\s*;", line):
+            break
+        match = re.fullmatch(r"allow\s+([^\s;]+)\s*;", line)
+        try:
+            network = ipaddress.ip_network(match[1]) if match else None
+        except ValueError:
+            network = None
+        if network is None or network.prefixlen == 0:
+            sys.exit(f"Review the existing dashboard allowlist in {acl}: {line}")
+        rules.append(f"    {network} 0;")
+print(Path(sys.argv[1]).read_text().replace("__LAB_STATUS_ACL__", "\n".join(rules)), end="")
+PYACL
 cp -- "$root"/slurm-web/{agent,policy}.ini "$1/"

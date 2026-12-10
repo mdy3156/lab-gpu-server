@@ -46,8 +46,7 @@ git clone https://github.com/mdy3156/lab-gpu-server.git ~/lab-gpu-server-admin &
 - **Slurm の構成**: このサーバーで Slurm をセットアップするか選びます。
   - 単一ノードのローカル Slurm・会計を使う場合は、実機値・利用者名・変更差分を確認し、キューが空の状態で適用します。
   - 外部管理の Slurm を使う場合は、既存の `sinfo` と `normal` QoS が動作していることが前提です。
-- **Web ダッシュボード（任意）**: 必要に応じて Nginx + Slurm-web を選択し、ホスト名、TLS 証明書/鍵、実際の大学 VPN CIDR、閲覧用 Basic 認証を入力します。
-  - 初回は、大学 VPN からサーバーに届く通信の送信元 CIDR を空白区切りで入力します。範囲が不明なら Enter で Web の適用を見送り、SSH・メールの設定へ進めます。大学の VPN 担当者に範囲を確認したら、`./setup.sh` を再実行して Web を選んでください。
+- **Web ダッシュボード（任意）**: JupyterHub と同じ Nginx HTTPS (443) で公開します。既存のホスト名・証明書を確認し、初回は閲覧用の Basic 認証を設定してください。
 - **SSH / SMTP / 個人設定**: 既設の SSH や外部 SMTP がある場合は質問でスキップできます。設定する場合、SSH は学生の Linux ユーザー名を指定し、UID ごとに制限し、SMTP は大学確認済みのリレーのみを使用します。個人の `~/.slurm/defaults` はそのまま残ります。
 - **Hub の更新**: 更新が必要な場合、停止 → `/opt/lab-server` 全体のバックアップ → DB 更新 → サービス起動 → HTTP 確認の順に進みます。
 
@@ -107,7 +106,8 @@ idle_timeout_seconds = 0
 
 ## ネットワークと HTTPS（Nginx）
 
-通常は `./setup.sh` で Web を選択し、VPN 内から JupyterHub に HTTPS の 443 番ポートで接続します。Slurm-web は `/status/` から 8443 番ポートで開きます。カスタム vhost の手順は [ダッシュボードの手順](docs/dashboard.md) を参照してください。
+- 既存の JupyterHub 用 Nginx HTTPS (443) 上に Slurm-web 4.2.0 (`/status/`) とハードウェア監視 (`/status/hardware/`) を統合公開します。
+- セットアップ、アクセス制御、Basic 認証管理、バックアップと復元の手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
 
 ホストのファイアウォールと大学側の経路で HTTPS・SSH の接続元を制限します。Hub 内部 API、single-user サーバーの動的ポート、Slurm と DB のサービスは利用者端末へ公開しません。
 

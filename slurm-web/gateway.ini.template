@@ -1,5 +1,6 @@
 [ui]
-host=https://__LAB_SERVER_NAME__:8443
+host=https://__LAB_SERVER_NAME__/status
+path=/usr/local/share/lab-server/slurm-web-4.2.0-status-v1
 
 [agents]
 url=http://127.0.0.1:5012

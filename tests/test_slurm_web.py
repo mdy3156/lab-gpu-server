@@ -29,7 +29,7 @@ class SlurmWebTest(unittest.TestCase):
             self.assertEqual(self.request(path)[0], 401, path)
         status, html = self.request("/", basic)
         self.assertEqual(status, 200)
-        self.assertIn(b'href="/hardware/"', html)
+        self.assertIn(b'href="/status/hardware/"', html)
         status, result = self.request("/api/anonymous", basic)
         self.assertEqual(status, 200)
         bearer = "Bearer " + json.loads(result)["token"]

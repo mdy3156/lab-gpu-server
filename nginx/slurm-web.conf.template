@@ -1,44 +1,14 @@
-upstream lab_slurm_web {
-    server unix:/run/lab-slurm-web/gateway.sock;
+# Only read APIs which validate a gateway-issued JWT may omit HTTP Basic auth.
+map $uri $lab_status_realm {
+    default "Lab GPU status";
+    ~^/status/api/(clusters|users|agents/[A-Za-z0-9_-]+/(stats|jobs|nodes|partitions|qos|accounts|job/[0-9]+|node/[A-Za-z0-9_.-]+))$ off;
+}
+map $http_authorization $lab_status_bearer {
+    default "";
+    "~*^Bearer " $http_authorization;
 }
 
-server {
-    listen 8443 ssl;
-    server_name __LAB_SERVER_NAME__;
-    ssl_certificate __LAB_SERVER_TLS_CERT__;
-    ssl_certificate_key __LAB_SERVER_TLS_KEY__;
-    ssl_protocols TLSv1.2 TLSv1.3;
-
-    satisfy all;
-    include /etc/nginx/lab-status-vpn-allow.conf;
-    deny all;
-    auth_basic "Lab GPU status";
-    auth_basic_user_file /etc/nginx/lab-status.htpasswd;
-    add_header Cache-Control "private, no-store" always;
-    add_header X-Content-Type-Options nosniff always;
-    if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-
-    # Slurm-web 4 uses Bearer credentials on these routes and validates their JWT.
-    # The UI, static assets and /api/anonymous token issuance still require Basic.
-    location ~ ^/api/(clusters|users|agents/[A-Za-z0-9_-]+/(stats|jobs|nodes|partitions|qos|accounts|job/[0-9]+|node/[A-Za-z0-9_.-]+))$ {
-        auth_basic off;
-        proxy_pass http://lab_slurm_web;
-    }
-
-    location / {
-        proxy_set_header Authorization "";
-        proxy_set_header Accept-Encoding "";
-        sub_filter '</body>' '<a href="/hardware/" style="position:fixed;bottom:.75rem;right:.75rem;z-index:9999;background:#172554;color:white;padding:.4rem .75rem;border-radius:.25rem;text-decoration:underline">Hardware usage and job history</a></body>';
-        proxy_pass http://lab_slurm_web;
-    }
-
-    location ^~ /hardware/ {
-        alias /run/lab-status/;
-        index index.html;
-        autoindex off;
-        add_header Refresh "60" always;
-        add_header Cache-Control "private, no-store" always;
-        add_header X-Content-Type-Options nosniff always;
-        add_header Content-Security-Policy "default-src \'none\'; style-src \'unsafe-inline\'; frame-ancestors \'none\'; base-uri \'none\'" always;
-    }
+# Additional IP restrictions from a prior dashboard installation, if present.
+geo $lab_status_denied {
+__LAB_STATUS_ACL__
 }
