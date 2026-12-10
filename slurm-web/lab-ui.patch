@@ -1,0 +1,54 @@
+--- a/src/views/JobView.vue
++++ b/src/views/JobView.vue
+@@ -10 +10 @@
+-import { computed, onMounted, ref } from 'vue'
++import { computed, onMounted, ref, watch } from 'vue'
+@@ -30,0 +31,19 @@
++const route = useRoute()
++const manageUrl = ref('')
++watch(() => route.params.id, async (job, _previous, onCleanup) => {
++  manageUrl.value = ''
++  // The upstream job detail router parses numeric IDs.
++  if (!/^[1-9][0-9]*$/.test(String(job))) return
++  const url = `/hub/status/manage/${job}`
++  const controller = new AbortController()
++  onCleanup(() => controller.abort())
++  try {
++    const res = await fetch(url, {
++      method: 'HEAD', signal: controller.signal, redirect: 'manual'
++    })
++    if (!controller.signal.aborted && res.status === 204) manageUrl.value = url
++  } catch {
++    // The read-only job details still work when the Hub is unavailable.
++  }
++}, { immediate: true })
++
+@@ -33 +51,0 @@
+-const route = useRoute()
+@@ -213,0 +232 @@
++          <a v-if="manageUrl && String(id) === route.params.id" :href="manageUrl" class="text-slurmweb underline">ジョブを操作</a>
+--- a/src/views/ClustersView.vue
++++ b/src/views/ClustersView.vue
+@@ -52,0 +53,4 @@
++    if (clusters.value.length === 1 && clusters.value[0].permissions.actions.length > 0) {
++      await router.replace({ name: 'dashboard', params: { cluster: clusters.value[0].name } })
++      return
++    }
+--- a/tests/views/ClustersView.spec.ts
++++ b/tests/views/ClustersView.spec.ts
+@@ -35,0 +36,15 @@
++  test('open the only accessible cluster without adding a history entry', async () => {
++    mockGatewayAPI.clusters.mockResolvedValueOnce([clusters[0]])
++    shallowMount(ClustersView)
++    await flushPromises()
++    expect(router.replace).toHaveBeenCalledWith({ name: 'dashboard', params: { cluster: clusters[0].name } })
++  })
++  test.each([{ list: [] }, { list: [{ ...clusters[0], permissions: { actions: [], roles: [] } }] }, { list: clusters }])(
++    'do not redirect when the list is empty, denied or offers a choice (case %#)',
++    async ({ list }) => {
++      mockGatewayAPI.clusters.mockResolvedValueOnce(list)
++      shallowMount(ClustersView)
++      await flushPromises()
++      expect(router.replace).not.toHaveBeenCalled()
++    }
++  )

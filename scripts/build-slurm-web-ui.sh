@@ -2,13 +2,13 @@
 # Build upstream v4's Vue router and assets for the Hub HTTPS subpath.
 set -euo pipefail
 umask 022
-dest=/usr/local/share/lab-server/slurm-web-4.2.0-hub-jobs-v1
+dest=/usr/local/share/lab-server/slurm-web-4.2.0-hub-jobs-v2
 [[ ! -s $dest/index.html ]] || exit 0
 install -d -m0755 "$(dirname "$dest")"
 build=$(mktemp -d /var/tmp/lab-slurm-web-build.XXXXXXXX)
 stage=$(mktemp -d "${dest}.XXXXXXXX")
 trap 'rm -rf -- "$build" "$stage"' EXIT
-install -m0644 "$(dirname "$0")/../slurm-web/job-controls.patch" "$build/job-controls.patch"
+install -m0644 "$(dirname "$0")/../slurm-web/lab-ui.patch" "$build/lab-ui.patch"
 chown nobody "$build"
 runuser -u nobody -- env HOME="$build" bash -se <<'BUILD'
 cd "$HOME"
@@ -16,8 +16,8 @@ curl -fsSL --retry 2 https://codeload.github.com/rackslab/Slurm-web/tar.gz/a27ef
 echo 'a4ca63455809dbac2ededcb05b1abc125bc6852048cbed86f68dc919c82fa01e  source.tar.gz' | sha256sum -c -
 tar xzf source.tar.gz --strip-components=1 --wildcards '*/frontend' '*/assets'
 cd frontend
-# Check ownership in the Hub before showing a link for this job.
-patch --fuzz=0 -p1 < "$HOME/job-controls.patch"
+# Apply the lab job controls and single-cluster navigation.
+patch --fuzz=0 -p1 < "$HOME/lab-ui.patch"
 # v4 hardcodes this fetch; Vite handles the router and asset URLs with --base.
 sed -i "s|fetch('/config.json')|fetch(import.meta.env.BASE_URL + 'config.json')|" src/plugins/runtimeConfiguration.ts
 # The gateway serves static assets from assets/ and logo/.
