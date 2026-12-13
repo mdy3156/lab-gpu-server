@@ -49,7 +49,7 @@ Nginx は HTTPS 443 で JupyterHub と Slurm-web（`/status/`）を公開しま�
 
 大学 VPN 内での利用を前提にしています。セットアップは既存の Nginx の接続元制限を維持します。新しい機械に移す場合は、HTTPS 443 の到達範囲をネットワーク側で確認してください。[TLS 証明書と接続元制限の詳細](docs/dashboard.md#構成と-nginx-の役割)
 
-HTTPS の設定は `MANAGE_WEB=yes` で `./setup.sh` を実行して反映します。旧版の `setup-nginx-https.sh` と `bind-lan-http.sh` がサーバーに残っていても実行しないでください。旧 Hub 内のジョブ操作画面を使っている場合は、Hub 更新時に Web も有効にして `/status/` へ移行してください。
+HTTPS の設定は `./setup.sh` で反映します。旧版の `setup-nginx-https.sh` と `bind-lan-http.sh` がサーバーに残っていても実行しないでください。旧 Hub 内のジョブ操作画面を使っている場合は、Hub 更新時に Web も有効にして `/status/` へ移行してください。
 
 ## 事前準備の手順
 
@@ -111,17 +111,14 @@ sudo test -e /etc/lab-server/setup.conf || sudo install -m 600 config/setup.conf
 sudoedit /etc/lab-server/setup.conf
 ```
 
-通常は初期値のまま使えます。サーバーを移すときはホスト名、証明書、メール中継先と `config/lab-server.toml` のリソース配分を確認してください。
+標準では `./setup.sh` が JupyterHub、Slurm-web、PAM ポータル、Nginx を管理します。Slurm は設定がないときに構成し、既存環境でも Linux ユーザーを自動登録します。サーバーを移すときは次の項目と `config/lab-server.toml` のリソース配分を確認してください。
 
 | 項目 | 既定の動作 |
 | --- | --- |
-| `MANAGE_HUB=yes` | JupyterHub を管理します。廃止時は `no` にします。 |
-| `MANAGE_SLURM=auto` | 未構築時だけ Slurm の構成を行い、既存環境でも Linux ユーザーを自動登録します。`yes` は構成も毎回確認し、`no` は構成と自動登録の両方を管理対象から外します。 |
-| `MANAGE_WEB=yes` | Slurm-web、PAM ポータル、Nginx の HTTPS 設定を管理します。 |
 | `LAB_SERVER_NAME`、`LAB_SERVER_TLS_CERT`、`LAB_SERVER_TLS_KEY` | 空欄なら既存のホスト名、証明書、秘密鍵を引き継ぎます。 |
-| `SMTP_HOST`、`SMTP_PORT`、`SMTP_WRAPPER`、`SMTP_SASL` | `SMTP_HOST` が空ならメール設定を維持します。設定例は [メール通知](docs/mail.md) を参照してください。 |
+| `SMTP_HOST`、`SMTP_PORT`、`SMTP_WRAPPER`、`SMTP_SASL` | [大学のメールリレー](docs/mail.md)を設定するときだけ指定します。`SMTP_HOST` が空なら Postfix の設定を維持します。 |
 
-`MANAGE_HUB=no` と `MANAGE_WEB=yes` を指定して Nginx の Hub 転送を外しても、既存の JupyterHub サービス自体の停止や無効化、データの削除は行いません。完全廃止が必要な場合は、保守時間に別途作業してください。
+既存の `setup.conf` は上書きされません。`MANAGE_HUB=yes`、`MANAGE_SLURM=auto`、`MANAGE_WEB=yes` の行は削除しても動作は同じです。これらの項目を別の値に変更している場合は、その指定が引き続き有効です。
 
 ### 利用者と管理者
 
@@ -206,7 +203,7 @@ idle_timeout_seconds = 0
 
 Ubuntu 26.04 (amd64) の検証環境で、Python 3.14・JupyterHub 6.2.0・BatchSpawner 1.3.0・configurable-http-proxy 4.6.3 の組み合わせと、設定適用・バックアップ復元を確認しています。
 
-Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。本番環境での操作、OS 更新、物理 GPU、学内 VPN、メール配送は未検証です。
+Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。Postfix では、大学の SMTP リレーを設定せずにローカルユーザーのメールボックスへ配送できることを確認しました。本番環境での操作、OS 更新、物理 GPU、学内 VPN、外部へのメール配送は未検証です。
 
 Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26.11.0、Slurm-web 8.0.0 公式 deb、Gunicorn を使用し、GPU を模擬しました。一般ユーザーと管理者のジョブ・履歴表示、テストジョブの操作、保守画面への退避、設定復元と TLS 証明書の再利用、443 での `/status/` の直接表示、Hub の有無による切替を確認しました。同じ環境で JupyterHub 6.2.0 を併用して `./setup.sh --local` を 2 回実行し、Hub ログイン画面の HTTP 200、PID の維持、dpkg の status ファイルと Rackslab の APT ソースのハッシュが変わらないことを確認しました。
 

@@ -1,6 +1,11 @@
 # Slurm メール通知（BSD mailx + Postfix）
 
-`/etc/lab-server/setup.conf` で大学の SMTP リレーを指定し、`./setup.sh` を実行します。`SMTP_HOST` が空なら既存の配送設定を維持します。
+Slurm は `/usr/bin/mail` を呼び出し、Postfix が宛先に配送します。`SMTP_HOST` が空なら `./setup.sh` は Postfix の設定を変更しません。
+
+- **サーバー内で読む場合**　Postfix でローカル配送が有効なら、宛先に Linux ユーザー名を指定して `mail` で読めます。大学の SMTP リレーは不要です。
+- **大学のメールアドレスで受け取る場合**　サーバーから外部へ配送できる設定が必要です。すでに配送できる場合は追加設定は不要です。
+
+大学の SMTP リレーを新たに設定する場合は、大学の指定に合わせて `/etc/lab-server/setup.conf` に次の項目を記入し、`./setup.sh` を実行します。
 
 ```ini
 SMTP_HOST=smtp.example.edu
@@ -11,7 +16,7 @@ SMTP_SASL=no
 
 上記は STARTTLS を使う場合の例です。接続直後から TLS を使う場合は `SMTP_WRAPPER=yes` にします。認証が必要なら `SMTP_SASL=yes` にし、`/etc/postfix/lab-sasl-passwd` に `[ホスト名]:ポート ユーザー名:パスワード` を root 所有、モード `0600` で保存します。`postfix`、`bsd-mailx`、`ca-certificates` と、認証を使う場合は `libsasl2-modules` を事前に導入します。反映前の Postfix 設定は今回のバックアップの `mail/postfix/` に保存されます。
 
-大学の中継条件が決まるまではローカル配送に限る。新規ホストでは `bsd-mailx` の依存関係で MTA が導入される場合がある。インストール前に既存 MTA を確認し、Postfix を新設するときは「Local only」を選ぶ。`inet_interfaces = loopback-only` は受信側の制限なので、送信先の制限は別途確認する。
+新規ホストで中継先が未定の場合は、Postfix の導入時に「Local only」を選びます。`inet_interfaces = loopback-only` は受信側の制限なので、送信先の制限は別途確認してください。
 
 Slurm テンプレートでは `CliFilterPlugins=cli_filter/user_defaults` を有効化し、各利用者が `~/.slurm/defaults` に一度設定するだけでジョブの既定メール通知先を利用できるようにします（[利用者向けの設定手順](usage.md#メール通知を一度だけ設定する)）。既存環境へ導入する場合は、`CliFilterPlugins` に設定済みの既存プラグインを残したままカンマ区切りで `cli_filter/user_defaults` を追加し、通常の段階適用と Slurm の再構成を行ってください。Ubuntu 26.04 環境では `dpkg -S "*/cli_filter_user_defaults.so"` を実行することで、Slurm 26.11.0 の `slurm-smd` パッケージが同プラグインを提供していることを確認できます（[Slurm の公式仕様](https://slurm.schedmd.com/cli_filter_plugins.html)）。なお、各個人の `~/.slurm/defaults` は利用者自身が管理する設定ファイルであるため、setup 処理や管理者側で上書きしない運用とします。
 

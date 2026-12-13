@@ -1,15 +1,12 @@
 # /etc/lab-server/setup.conf は初回のみ作成。値に引用符は不要。
-# Linux アカウントでログインし、sudo グループを管理者とする。
-MANAGE_HUB=yes
-MANAGE_SLURM=auto
-MANAGE_WEB=yes
 
 # 空欄なら既存のホスト名・証明書を引き継ぐ。
 LAB_SERVER_NAME=
 LAB_SERVER_TLS_CERT=
 LAB_SERVER_TLS_KEY=
 
-# 大学のメールリレーを使う場合だけ指定する。
+# 大学のメールリレーを設定する場合はホスト名とポートを指定する。
+# SMTP_HOST が空なら Postfix の設定は変更しない。
 SMTP_HOST=
 SMTP_PORT=
 SMTP_WRAPPER=no

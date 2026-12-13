@@ -15,7 +15,7 @@
 Nginx は HTTPS 443 で JupyterHub の入口と `/status/` の両方を担当します。`/status/` は `lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継し、旧 URL の `/hub/status/` は同一ホストの `/status/` へ転送します。エージェントとゲートウェイは `PrivateNetwork=yes` と `JoinsNamespaceOf` でホストから隔離した共有ネットワーク名前空間内で動作します。管理下にあった旧 8443 の公開設定は、セットアップ成功時に解除されます。
 
 - **接続元と証明書** 大学 VPN 内で運用します。既存の Nginx の `allow` / `deny`、`/etc/nginx/lab-status-vpn-allow.conf`、証明書と秘密鍵を引き継ぎます。VPN の設定や到達範囲の判定は行いません。Nginx に制限がない場合、443 番に到達できる端末からログイン画面を開けます。
-- **`MANAGE_HUB=no` の動作** HTTPS 443 には `/status/` と旧 `/hub/status/` からの転送だけを残し、`/hub/health` など他のパスには 404 を返します。
+- **`MANAGE_HUB=no` の動作** HTTPS 443 には `/status/` と旧 `/hub/status/` からの転送だけを残し、`/hub/health` など他のパスには 404 を返します。既存の JupyterHub サービスの停止や無効化、データの削除は行いません。
 - **同一オリジン運用に関する注意** JupyterHub と併用している間は HTTPS 443 で同一オリジンとなるため、Hub 側のノートブックや拡張機能からダッシュボードのセッションへ影響するリスクがあります。信頼できる少人数の利用を前提とし、管理者はノートブック操作と分けた別ブラウザプロファイルでの利用を推奨します。ジョブの取消や改名などの変更操作は操作者自身のパスワードによる PAM 再認証で保護されますが、閲覧系セッション自体は再認証の対象外である点に留意してください。
 
 ## 事前準備（管理者が先に実施）
@@ -94,14 +94,7 @@ Podman 版からネイティブ deb 版へ移行する場合は、次の順序�
 
 ## 設定ファイル（`/etc/lab-server/setup.conf`）
 
-`/etc/lab-server/setup.conf` の主な設定キーは以下のとおりです。
-
-| 設定キー | 内容 |
-| --- | --- |
-| `MANAGE_SLURM` | `auto`、`yes` または `no` |
-| `MANAGE_WEB` | `yes` |
-| `MANAGE_HUB` | JupyterHub を管理しない場合は `no` |
-| `LAB_SERVER_NAME` / `LAB_SERVER_TLS_CERT` / `LAB_SERVER_TLS_KEY` | 空欄時は既存の `/etc/lab-server/web.conf` と Nginx 設定・現在の証明書を維持 |
+ホスト名と TLS 証明書を変更する場合は `LAB_SERVER_NAME`、`LAB_SERVER_TLS_CERT`、`LAB_SERVER_TLS_KEY` を指定します。空欄なら既存の `/etc/lab-server/web.conf` と Nginx の設定を引き継ぎます。
 
 PAM 認証を通過した Linux ユーザーが利用できます。管理者判定はリクエストごとに `sudo` グループの所属を参照します。旧版で `PORTAL_USERS` を指定していた場合は、対象者を確認してこの行を削除してから移行してください。
 
