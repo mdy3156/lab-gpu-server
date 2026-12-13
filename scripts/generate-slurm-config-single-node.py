@@ -15,6 +15,37 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def read_gpu_xml():
+    result = subprocess.run(["nvidia-smi", "-q", "-x"], stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        # NVML initialization failures can be printed to stdout instead of stderr.
+        detail = result.stdout.strip()
+        if not detail or detail.startswith("<"):
+            detail = "Run sudo nvidia-smi to check the driver."
+        raise ValueError(f"nvidia-smi failed (exit {result.returncode}): {detail[:500]}")
+    return result.stdout
+
+
+def gpu_devices(config, gpu_xml):
+    gpus = ET.fromstring(gpu_xml).findall("gpu")
+    minors = sorted(int(gpu.findtext("minor_number", "-1")) for gpu in gpus)
+    if len(minors) != 3 or len(set(minors)) != 3 or min(minors) < 0:
+        raise ValueError("expected three distinct full GPUs with NVIDIA device minor numbers")
+    if any(gpu.findtext("mig_mode/current_mig") == "Enabled" for gpu in gpus):
+        raise ValueError("MIG devices require site-specific GRES configuration")
+
+    gpu_type = config.get("gres_type", "")
+    if gpu_type:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", gpu_type):
+            raise ValueError("invalid GPU type name")
+        for gpu in gpus:
+            model = gpu.findtext("product_name", "").lower().replace(" ", "_")
+            # Older GRES configurations may record the model without spaces.
+            if gpu_type.lower() not in model and gpu_type.lower() not in model.replace("_", ""):
+                raise ValueError(f"GPU type {gpu_type!r} does not match {model!r}")
+    return minors, gpu_type
+
+
 def render(config, topology, gpu_xml):
     # slurmd -C may print additional diagnostics or uptime after the node line.
     node_lines = [line for line in topology.splitlines() if line.startswith("NodeName=")]
@@ -42,23 +73,7 @@ def render(config, topology, gpu_xml):
     if cores - reserved < 3 * config["cpus_per_gpu"] or memory < 3 * 1024 * config["memory_gib_per_gpu"]:
         raise ValueError(f"largest Hub profile exceeds available {cores - reserved} cores / {memory} MiB")
 
-    gpus = ET.fromstring(gpu_xml).findall("gpu")
-    minors = sorted(int(gpu.findtext("minor_number", "-1")) for gpu in gpus)
-    if len(minors) != 3 or len(set(minors)) != 3 or min(minors) < 0:
-        raise ValueError("expected three distinct full GPUs with NVIDIA device minor numbers")
-    if any(gpu.findtext("mig_mode/current_mig") == "Enabled" for gpu in gpus):
-        raise ValueError("MIG devices require site-specific GRES configuration")
-
-    gpu_type = config.get("gres_type", "")
-    if gpu_type:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", gpu_type):
-            raise ValueError("invalid GPU type name")
-        for gpu in gpus:
-            model = gpu.findtext("product_name", "").lower().replace(" ", "_")
-            # Older GRES configurations may record the model without spaces.
-            if gpu_type.lower() not in model and gpu_type.lower() not in model.replace("_", ""):
-                raise ValueError(f"GPU type {gpu_type!r} does not match {model!r}")
-
+    minors, gpu_type = gpu_devices(config, gpu_xml)
     values = dict(node=node, partition=partition, boards=boards, sockets=sockets,
                   gpu_weight=config["cpus_per_gpu"],
                   memory_weight=f"{config['cpus_per_gpu'] / config['memory_gib_per_gpu']:.8f}",
@@ -78,16 +93,20 @@ def render(config, topology, gpu_xml):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="new candidate directory (must not exist)")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check-gpus", action="store_true", help="validate NVIDIA devices before migration")
+    mode.add_argument("directory", nargs="?", type=Path, help="new candidate directory (must not exist)")
     args = parser.parse_args()
     os.umask(0o077)
+    with open(os.environ.get("LAB_SERVER_CONFIG", ROOT / "config/lab-server.toml"), "rb") as f:
+        config = tomllib.load(f)
+    if args.check_gpus:
+        gpu_devices(config["slurm"], read_gpu_xml())
+        return
     dest = args.directory.absolute()
     if dest.exists() or dest.is_symlink():
         parser.error(f"{dest} already exists")
-    with open(os.environ.get("LAB_SERVER_CONFIG", ROOT / "config/lab-server.toml"), "rb") as f:
-        config = tomllib.load(f)
-    files = render(config["slurm"], subprocess.check_output(["slurmd", "-C"], text=True),
-                   subprocess.check_output(["nvidia-smi", "-q", "-x"], text=True))
+    files = render(config["slurm"], subprocess.check_output(["slurmd", "-C"], text=True), read_gpu_xml())
     # Keep even an edited slurmdbd.conf private and only expose a complete candidate.
     with TemporaryDirectory(dir=dest.parent) as staging:
         directory = Path(staging) / "candidate"

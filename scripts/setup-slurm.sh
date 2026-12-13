@@ -28,6 +28,10 @@ live=/etc/slurm
     die "SLURM_CONF が別のクラスタを指定しています。このサーバーの構成を確認してください。"
 pkg=$root/scripts/slurm-packages.sh
 [[ -f $backup/slurm-packages/ready ]] || "$pkg" stage "$backup"
+if ! "$pkg" ready; then
+    # Staging can take a long time. Recheck before the package and DB cutover.
+    LAB_SERVER_CONFIG=$1 python3 "$root/scripts/generate-slurm-config-single-node.py" --check-gpus
+fi
 "$pkg" apply "$backup"
 "$pkg" ready || die "期待する Slurm パッケージを確認できません。"
 getent passwd slurm >/dev/null || adduser --system --no-create-home --group slurm

@@ -158,6 +158,8 @@ case ${MANAGE_SLURM:-auto} in
   *) fail "MANAGE_SLURM は auto/yes/no で指定してください。" ;;
 esac
 if (( manage_slurm )); then
+  # Refuse a broken NVIDIA stack before building packages or stopping the Hub.
+  LAB_SERVER_CONFIG="$candidate" python3 scripts/generate-slurm-config-single-node.py --check-gpus
   rc=0
   bash scripts/check-slurm-installation.sh || rc=$?
   if (( rc != 0 )); then

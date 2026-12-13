@@ -24,6 +24,26 @@ PROFILE = dict(partition="", cpus_per_gpu=12, memory_gib_per_gpu=32,
 
 
 class SlurmConfigTest(unittest.TestCase):
+    def test_preflight_needs_only_nvidia_smi_and_preserves_driver_error(self):
+        with tempfile.TemporaryDirectory() as work:
+            smi = Path(work) / "nvidia-smi"
+            env = dict(os.environ, PATH=work, LAB_SERVER_CONFIG=str(ROOT / "config/lab-server.toml"))
+            for output, status, expected in (
+                (GPUS, 0, ""),
+                ("Failed to initialize NVML: Driver/library version mismatch", 18, "Driver/library version mismatch"),
+                ("<nvidia_smi_log/>", 0, "expected three distinct full GPUs"),
+            ):
+                with self.subTest(output=output):
+                    smi.write_text(f"#!/bin/sh\necho {shlex.quote(output)}\nexit {status}\n")
+                    smi.chmod(0o700)
+                    result = subprocess.run([sys.executable, GENERATOR, "--check-gpus"],
+                                            env=env, text=True, capture_output=True)
+                    if expected:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(expected, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_physical_capacity_and_device_order(self):
         files = generator.render(PROFILE, TOPOLOGY, GPUS)
         self.assertIn("CliFilterPlugins=cli_filter/user_defaults", files["slurm.conf"].splitlines())
