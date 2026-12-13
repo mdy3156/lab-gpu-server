@@ -7,9 +7,8 @@ PartOf=lab-slurm-web-agent.service
 [Service]
 Type=notify
 NotifyAccess=all
-RuntimeDirectory=lab-slurm-web
-RuntimeDirectoryMode=0750
-ExecStartPre=/bin/chown slurm-web:www-data /run/lab-slurm-web
+# The root Podman launcher and the unprivileged socket owner differ.
+ExecStartPre=/usr/bin/install -d -o slurm-web -g www-data -m 0750 /run/lab-slurm-web
 ExecStart=/bin/bash /etc/lab-server/portal/run-slurm-web gateway
 ExecStop=/usr/bin/podman stop --ignore lab-slurm-web-gateway
 Restart=on-failure

@@ -10,23 +10,50 @@ if [[ ${1:-} == pull ]]; then
     done
     exit
 fi
+
+# An interrupted podman run can leave its --rm container behind. Never
+# replace a live container or remove an unrelated name collision.
+remove_stale() {
+    local name=lab-slurm-web-$1 image=$2 info id actual ref auto state mounts
+    info=$(podman container inspect --format \
+        '{{.Id}} {{.Name}} {{.ImageName}} {{.HostConfig.AutoRemove}} {{.State.Status}} {{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$name" 2>/dev/null) || {
+        # Exit 1 means absent. Storage errors must still stop startup.
+        podman container exists "$name" || { [[ $? == 1 ]] && return 0; return 1; }
+        echo "Could not inspect $name" >&2
+        exit 1
+    }
+    read -r id actual ref auto state mounts <<< "$info"
+    if [[ $id =~ ^[0-9a-f]{64}$ && $actual == "$name" && $ref == "$image" && $auto == true &&
+          $state =~ ^(configured|created|exited|stopped)$ &&
+          " $mounts " == *" /etc/lab-server/slurm-web-keys/jwt.key:/jwt.key "* ]]; then
+        podman rm --ignore "$id"
+    else
+        echo "Refusing to replace $name ($state). Check sudo podman ps -a." >&2
+        exit 1
+    fi
+}
 reader=$(id -u slurm-web)
 group=$(id -g slurm-web)
 args=(--rm --pull=never --sdnotify=conmon --read-only --cap-drop=all --security-opt=no-new-privileges
       --env SLURMWEB_WORKERS=1 --volume /etc/lab-server/slurm-web-keys/jwt.key:/jwt.key:ro)
 case ${1:-} in
     agent)
+        # The gateway holds a reference to the agent's network namespace.
+        remove_stale gateway "$gateway"
+        remove_stale agent "$agent"
         exec podman run "${args[@]}" --name lab-slurm-web-agent --network none --user "$reader:$group" \
+            --env GUNICORN_CMD_ARGS=--no-control-socket \
             --volume /etc/slurm-web/agent.ini:/etc/slurm-web/agent.ini:ro \
             --volume /etc/slurm-web/policy.ini:/etc/slurm-web/policy.ini:ro \
             --volume /etc/lab-server/portal/agent_wsgi.py:/usr/share/slurm-web/wsgi/agent/slurm-web-agent.py:ro \
             --volume /run/lab-slurmrestd:/run/lab-slurmrestd:ro "$agent" ;;
     gateway)
+        remove_stale gateway "$gateway"
         ui=$(sed -n 's/^path=//p' /etc/slurm-web/gateway.ini)
         [[ $ui =~ ^/usr/local/share/lab-server/slurm-web-[a-zA-Z0-9.-]+$ && -s $ui/index.html ]]
         exec podman run "${args[@]}" --name lab-slurm-web-gateway --network container:lab-slurm-web-agent \
             --user "$reader:$(getent group www-data | cut -d: -f3)" --group-add "$group" \
-            --env SLURMWEB_BIND=unix:/run/lab-slurm-web/gateway.sock --env GUNICORN_CMD_ARGS=--umask=0o007 \
+            --env SLURMWEB_BIND=unix:/run/lab-slurm-web/gateway.sock --env 'GUNICORN_CMD_ARGS=--umask=0o007 --no-control-socket' \
             --volume /etc/slurm-web/gateway.ini:/etc/slurm-web/gateway.ini:ro \
             --volume /etc/lab-server/slurm-web-keys/session.key:/session.key:ro \
             --volume "$ui:$ui:ro" --volume /run/lab-slurm-web:/run/lab-slurm-web "$gateway" ;;

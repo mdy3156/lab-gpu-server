@@ -107,7 +107,11 @@ case $action in
                 install -d -m "${mode:-0755}" -o "$user" -g "$group" "/run/$rundir"
             fi
             read -ra pre <<< "$(property ExecStartPre)"
-            if (( ${#pre[@]} )); then "${pre[@]}"; fi
+            if (( ${#pre[@]} )); then
+                "${pre[@]}"
+                # systemd sets RuntimeDirectory ownership for ExecStart again.
+                if [[ -n $rundir ]]; then chown "$user:$group" "/run/$rundir"; fi
+            fi
             mask=$(property UMask)
             (umask "${mask:-0022}"; exec setpriv --reuid "$user" --regid "$group" --clear-groups "${command[@]}") \
                 >>"/root/fixture-${unit%.service}.log" 2>&1 9>&- &
@@ -231,8 +235,19 @@ for port in 443 8443; do
     [[ $result == 000 ]]
 done
 echo 'Pre-scoped rollback stopped both listeners when the maintenance restart failed'
+# A failed podman run may leave a Created container. Only the pinned,
+# auto-removed dashboard container with the private key mount is disposable.
+agent=$(sed -n 's/^agent=//p' /src/slurm-web/run-slurm-web)
+foreign=$(podman create --rm --name lab-slurm-web-agent "$agent")
+if bash /src/slurm-web/run-slurm-web agent > /root/foreign.log 2>&1; then exit 1; fi
+grep -Fq 'Refusing to replace' /root/foreign.log
+podman rm "$foreign"
+stale=$(podman create --rm --name lab-slurm-web-agent \
+    --volume /etc/lab-server/slurm-web-keys/jwt.key:/jwt.key:ro "$agent")
 # Retry from maintenance without a Hub process, packages or environment.
 "${setup[@]}" </dev/null
+[[ $(podman inspect --format '{{.Id}}' lab-slurm-web-agent) != "$stale" ]]
+runuser -u www-data -- curl -fsS --unix-socket /run/lab-slurm-web/gateway.sock http://localhost/status/config.json
 sha256sum -c /root/existing-tls
 scontrol -V
 podman ps --format '{{.Names}} {{.Image}}'

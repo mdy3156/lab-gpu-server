@@ -215,11 +215,12 @@ restore() {
       if [[ $was_active != active ]]; then systemctl stop "$unit" >/dev/null 2>&1; fi
       if [[ $was_enabled != enabled ]]; then systemctl disable "$unit" >/dev/null 2>&1; fi
     done < <(tac "$backup/units")
-    if (( ! scoped_before )) && [[ -s $backup/units ]]; then
-      # Old Nginx workers may still use the previous configuration during reload.
-      systemctl stop lab-status.timer lab-status.service lab-portal.service \
-        lab-slurm-web-gateway.service lab-slurm-web-agent.service lab-slurmrestd.service || restoring=1
-      rm -f -- /run/lab-status/index.html || restoring=1
+    if [[ -s $backup/units ]]; then
+      systemctl stop "${units[@]}" lab-status.service || restoring=1
+      if (( ! scoped_before )); then
+        # Old Nginx workers may still use the previous configuration during reload.
+        rm -f -- /run/lab-status/index.html || restoring=1
+      fi
     fi
     while IFS= read -r dest; do
       if [[ -e $backup/files$dest || -L $backup/files$dest ]]; then
@@ -256,7 +257,7 @@ restore() {
             elif (( ! scoped_before )); then
               echo "Legacy dashboard access is closed. Retry ./setup.sh after correcting the failure." >&2
             fi
-          else systemctl restart "$unit" || restoring=1; fi
+          else systemctl start "$unit" || restoring=1; fi
         fi
       done < "$backup/units"
       if (( scoped_before )) && grep -q '^lab-portal.service active ' "$backup/units"; then
@@ -400,12 +401,14 @@ for unit in "${units[@]}" nginx.service; do
   enabled=$(systemctl is-enabled "$unit" || :)
   printf '%s %s %s\n' "$unit" "${active:-inactive}" "${enabled:-disabled}" >> "$backup/units"
 done
-refresh=0
-if [[ ! -f $hashes ]] || ! sha256sum --status -c "$hashes"; then refresh=1; fi
+if [[ ! -f $hashes ]] || ! sha256sum --status -c "$hashes"; then
+  # PartOf propagates REST restarts to the agent and gateway. Stop the
+  # complete stack first so a second restart cannot interrupt podman run.
+  systemctl stop "${units[@]}" lab-status.service
+fi
 for unit in "${units[@]}"; do
   systemctl enable "$unit"
-  if (( refresh )); then systemctl restart "$unit"
-  else systemctl start "$unit"; fi
+  systemctl start "$unit"
 done
 # Verify the gateway, agent, authenticated REST socket and controller together.
 gateway_socket=/run/lab-slurm-web/gateway.sock
