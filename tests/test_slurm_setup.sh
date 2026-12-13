@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 docker run --rm -i -v "$PWD:/src:ro" -v "$SLURM_DEBS_DIR:/debs:ro" ubuntu:24.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends python3 mariadb-server bsd-mailx munge >/dev/null
+apt-get install -y --no-install-recommends python3 mariadb-server libmysqlclient-dev bsd-mailx munge >/dev/null
 rm -f /usr/sbin/policy-rc.d
 mkdir -p /root/slurm-debs
 cp -r /debs/26.11.0 /root/slurm-debs/
@@ -70,6 +70,35 @@ cat > /root/mock/scontrol <<'MOCK'
 if [[ "$1 $2" == "show node" ]]; then echo "NodeName=$(hostname -s) State=IDLE CfgTRES=gres/gpu=3"; else exec /usr/bin/scontrol "$@"; fi
 MOCK
 chmod 0755 /root/mock/*
+# Exercise the uncached build plan on a MariaDB server with MySQL headers.
+# Stop at the install call after checking it with the real Noble resolver.
+install -d -m0700 /root/build-check
+cat > /root/mock/apt-get <<'MOCK'
+#!/bin/bash
+case $1 in
+    update) exit 0 ;;
+    -s)
+        if [[ -n ${TEST_PLAN:-} ]]; then echo "$TEST_PLAN"; exit 0; fi
+        exec /usr/bin/apt-get "$@" ;;
+    -y)
+        /usr/bin/apt-get -s "$@" > /root/build-install-plan || exit 1
+        exit 42 ;;
+    *) exit 1 ;;
+esac
+MOCK
+chmod 0755 /root/mock/apt-get
+for plan in 'Remv libmysqlclient-dev [8.0]' 'Inst mariadb-server [1] (2)' 'Inst slurmctld [1] (2)' 'Inst bsdutils [1] (2)'; do
+    answer=y
+    if [[ $plan == 'Inst bsdutils '* ]]; then answer=n; fi
+    check=$(mktemp -d /root/build-check.XXXXXXXX)
+    if TEST_PLAN="$plan" SLURM_PACKAGE_DIR= scripts/slurm-packages.sh stage "$check" <<<"$answer"; then exit 1; fi
+    test ! -e /root/build-install-plan
+done
+rc=0
+SLURM_PACKAGE_DIR= scripts/slurm-packages.sh stage /root/build-check <<<y || rc=$?
+test "$rc" = 42
+grep -Fq 'libmysqlclient-dev' /root/build-install-plan
+rm /root/mock/apt-get
 export SLURM_USERS=student
 useradd -m student
 install -d -m0700 /root/{broken,first,again,busy,update}

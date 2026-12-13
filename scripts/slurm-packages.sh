@@ -133,6 +133,27 @@ plan_apt() {
         fi
     done < "$logfile"
 }
+check_build_plan() {
+    local logfile=$1 action name rest answer
+    local -a upgrades=()
+    while read -r action name rest; do
+        if [[ $action == Remv ]]; then
+            die "Build dependencies would remove $name ($logfile)"
+        fi
+        [[ $action == Inst && $rest == '['* ]] || continue
+        case $name in
+            slurm*|libslurm*|munge*|libmunge*|mariadb*|mysql-*|galera-*|percona-*)
+                die "Review the required $name update separately before building Slurm ($logfile)" ;;
+        esac
+        upgrades+=("$name $rest")
+    done < "$logfile"
+    if (( ${#upgrades[@]} )); then
+        echo "Slurm のビルドに必要な依存パッケージの更新（Slurm の復元対象外）: $logfile"
+        printf '  %s\n' "${upgrades[@]}"
+        read -r -p '上記の依存パッケージを更新してビルドを続けますか？ [y/N] ' answer &&
+            [[ $answer == [yY] ]] || die 'ビルド前に中止しました。'
+    fi
+}
 package_set() {
     dpkg-query -W -f='${db:Status-Status} ${binary:Package} ${Version}\n' |
         awk '$1=="installed" && $2 ~ /^(slurm|libslurm)/ && $2 !~ /^slurm-web/ {print $2 "|" $3}'
@@ -397,12 +418,20 @@ if [[ $mode == stage ]]; then
     done
     if (( ${#missing[@]} )); then
         [[ -z ${SLURM_PACKAGE_DIR:-} ]] || die "Prebuilt package directory is missing releases: ${missing[*]}"
+        # SchedMD accepts either client SDK. On Noble they conflict, even when
+        # the accounting server itself is MariaDB.
+        db_dev=libmariadb-dev
+        if [[ $(dpkg-query -W -f='${db:Status-Status}' libmysqlclient-dev:amd64 2>/dev/null) == installed ]]; then
+            db_dev=libmysqlclient-dev
+        fi
         build_deps=(ca-certificates curl bzip2 build-essential dpkg-dev fakeroot bash-completion debhelper dh-exec
             hdf5-helpers libcurl4-openssl-dev libdbus-1-dev libfreeipmi-dev libgtk2.0-dev libhdf5-dev
             libhttp-parser-dev libhwloc-dev libipmimonitoring-dev libjson-c-dev libjwt-dev liblua5.3-dev
-            liblz4-dev libmariadb-dev libmunge-dev libncurses-dev libpam0g-dev libperl-dev libpmix-dev
+            liblz4-dev "$db_dev" libmunge-dev libncurses-dev libpam0g-dev libperl-dev libpmix-dev
             librdkafka-dev librrd-dev libsystemd-dev libyaml-dev man2html-base po-debconf python3)
-        plan_apt "$stage/build-deps-plan" "${build_deps[@]}"
+        build_install=(--no-upgrade --no-install-recommends install "${build_deps[@]}")
+        apt-get -s "${build_install[@]}" > "$stage/build-deps-plan"
+        check_build_plan "$stage/build-deps-plan"
         printf '#!/bin/sh\nexit 101\n' > "$stage/no-start-policy"
         chmod 0755 "$stage/no-start-policy"
         # Retain a site policy if one already exists rather than replacing it.
@@ -411,7 +440,7 @@ if [[ $mode == stage ]]; then
             ln -s "$stage/no-start-policy" "$policy_path"
         fi
         trap clear_policy EXIT
-        NEEDRESTART_MODE=l apt-get -y --no-remove --no-upgrade --no-install-recommends install "${build_deps[@]}"
+        NEEDRESTART_MODE=l apt-get -y --no-remove "${build_install[@]}"
         clear_policy
         rm -f "$build_marker"
         getent passwd lab-slurm-build >/dev/null ||
