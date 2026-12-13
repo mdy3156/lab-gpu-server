@@ -53,6 +53,13 @@ class HubMigrationTests(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), source.encode())
         return completed
 
+    def test_custom_login_requires_review(self):
+        for setting in ('allow_all = false', 'authenticator_class = "custom"'):
+            result = self.migrate(CURRENT.replace("[jupyterhub]", "[jupyterhub]\n" + setting))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("PAM", result.stderr)
+            self.candidate.unlink()
+
     def test_legacy_custom_settings_and_comments(self):
         result = self.migrate(LEGACY)
         self.assertEqual(result.returncode, 0, result.stderr)

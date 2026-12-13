@@ -14,9 +14,7 @@ JOB_ID = r"[1-9][0-9]{0,9}(?:_(?:0|[1-9][0-9]{0,9}))?"
 SLUID = re.compile(r"s[0-9A-HJKMNP-TV-Z]{13}")
 
 
-def is_admin(login, admins):
-    if login.pw_name in admins:
-        return True
+def is_admin(login):
     try:
         sudo_gid = grp.getgrnam("sudo").gr_gid
     except KeyError:
@@ -60,9 +58,9 @@ class ActiveJob(NamedTuple):
         return self.job_id if "_" in self.job_id else self.sluid
 
 
-async def get_job(job_id, username, admins):
+async def get_job(job_id, username):
     login = pwd.getpwnam(username)
-    admin = is_admin(login, admins)
+    admin = is_admin(login)
     scope = () if admin else (f"--user={login.pw_uid}",)
     base = ("/usr/bin/squeue", "--local", "--all", "--array", "--noheader",
             "--states=PENDING,RUNNING,SUSPENDED,CONFIGURING,COMPLETING,STOPPED", *scope)

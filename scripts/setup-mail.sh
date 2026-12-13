@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Optional login restrictions and university relay configuration.
+# Optional university mail relay.
 set -euo pipefail
 (( EUID == 0 )) && [[ $# == 1 && -d $1 ]] || exit 2
 parent=$(realpath -e "$1")
 [[ $(stat -c %u:%a "$parent") == 0:700 ]] || { echo "root 所有・0700 のバックアップ先が必要です。" >&2; exit 1; }
-backup=$parent/access
+backup=$parent/mail
 mkdir -m 0700 -- "$backup"
 cd "$(dirname "$0")/.."
 ask() {
@@ -13,46 +13,8 @@ ask() {
   case ${reply:-n} in [yY]|[yY][eE][sS]) return 0 ;; [nN]|[nN][oO]) return 1 ;; *) echo "y または n を指定してください。" >&2; exit 1 ;; esac
 }
 
-bash scripts/check-prerequisites.sh access
-if [[ ${ENABLE_SSH:-no} == yes ]]; then
-  if ! systemctl is-active --quiet ssh.socket && ! systemctl is-active --quiet ssh.service; then systemctl enable --now ssh; fi
-fi
-
-if [[ -n ${SSH_USERS:-} ]]; then
-  [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || { echo "cgroup v2 を確認してください。" >&2; exit 1; }
-  cat systemd/ssh-user-limits.conf
-  sshd_config=$(sshd -T)
-  grep -qx 'usepam yes' <<<"$sshd_config" || { echo "sshd の UsePAM を確認してください。" >&2; exit 1; }
-  read -r -a users <<< "$SSH_USERS"
-  (( ${#users[@]} )) || { echo "対象の学生アカウントを入力してください。" >&2; exit 1; }
-  uid_min=$(awk '$1=="UID_MIN" { print $2; exit }' /etc/login.defs)
-  for user in "${users[@]}"; do
-    uid=$(id -u -- "$user")
-    groups=$(id -Gn -- "$user")
-    if (( uid < ${uid_min:-1000} )) || [[ $uid == "${SUDO_UID:-}" || " $groups " == *" sudo "* ]]; then
-      echo "管理者・サービスアカウントを除いてください: $user" >&2; exit 1
-    fi
-    if ! cmp -s systemd/ssh-user-limits.conf "/etc/systemd/system/user-$uid.slice.d/90-lab.conf" &&
-       systemctl is-active --quiet "user-$uid.slice"; then
-      echo "$user のログインセッションを終了してから制限を変更してください。" >&2; exit 1
-    fi
-  done
-  for user in "${users[@]}"; do
-    uid=$(id -u -- "$user")
-    dest="/etc/systemd/system/user-$uid.slice.d/90-lab.conf"
-    if cmp -s systemd/ssh-user-limits.conf "$dest"; then continue; fi
-    if [[ -e $dest ]]; then
-      diff -u "$dest" systemd/ssh-user-limits.conf || [[ $? == 1 ]]
-      ask "$user の既存の制限を更新しますか？" || continue
-      cp -a "$dest" "$backup/user-$uid.conf"
-    fi
-    install -D -m 0644 systemd/ssh-user-limits.conf "$dest"
-  done
-  systemctl daemon-reload
-  echo "次の SSH ログインで scripts/check-slurm-gpu-isolation.sh を実行して制限を確認してください。"
-fi
-
 [[ -n ${SMTP_HOST:-} ]] || exit 0
+bash scripts/check-prerequisites.sh mail
 host=$SMTP_HOST
 port=${SMTP_PORT:-}
 [[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ &&

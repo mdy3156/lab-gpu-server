@@ -149,12 +149,6 @@ done
 account=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["slurm"].get("account") or "lab")' "$1")
 [[ "$account" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Slurm アカウント名を確認してください。"
 echo "クラスタ=$cluster, 会計 DB=$db, Slurm アカウント=$account, 候補=$candidate, バックアップ=$backup"
-echo "Slurm に追加する Linux ユーザー: ${SLURM_USERS:-追加なし}（/etc/lab-server/setup.conf）"
-read -r -a users <<< "${SLURM_USERS:-}"
-for user in "${users[@]}"; do
-    [[ "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$ ]] || die "ユーザー名が無効です: $user"
-    id "$user" >/dev/null || die "Linux ユーザーが無効です: $user"
-done
 if $changed; then
     if active slurmctld; then
         empty_queue
@@ -304,15 +298,9 @@ if ! awk -F'|' '$1=="normal" && $2==100 && $4 ~ /(^|,)background(,|$)/ {n=1}
     sed -e "s/Cluster=lab-gpu-server/Cluster=$cluster/g" -e "s/name=lab Cluster/name=$account Cluster/" "$root/slurm/lab-policy.sacctmgr" >> "$commands"
 fi
 if [[ -s "$commands" ]] && active slurmctld; then empty_queue; fi
-for user in "${users[@]}"; do
-    if ! awk -F'|' -v c="$cluster" -v a="$account" -v u="$user" '$1==c && $2==a && $3==u {ok=1} END {exit !ok}' "$backup/slurm-assoc" &&
-       ! grep -qxF "add user $user Cluster=$cluster Account=$account" "$commands"; then
-        echo "add user $user Cluster=$cluster Account=$account" >> "$commands"
-    fi
-done
 if [[ -s "$commands" ]]; then
     cat "$commands"
-    confirm "上記の Slurm 会計・ユーザー登録の変更を適用しますか?"
+    confirm "上記の Slurm 会計設定の変更を適用しますか?"
     if [[ -n "$existing_db" && ! -f "$backup/slurm-accounting.sql" ]]; then
         dump_accounting
     fi

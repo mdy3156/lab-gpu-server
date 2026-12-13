@@ -6,24 +6,16 @@ docker run --rm -i -v "$PWD:/src:ro" ubuntu:26.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends postfix bsd-mailx ca-certificates >/dev/null
-mkdir -m0700 /root/first /root/again /root/refused
+mkdir -m0700 /root/first /root/again
 mkdir -p /root/mock
 export PATH=/root/mock:$PATH
 printf '#!/bin/sh\n[ "$1" != is-active ]\n' > /root/mock/systemctl
-printf '#!/bin/sh\necho "usepam yes"\n' > /root/mock/sshd
-chmod 0755 /root/mock/*
-useradd -m student
-uid=$(id -u student)
-dest=/etc/systemd/system/user-$uid.slice.d/90-lab.conf
-printf 'y\n' | env SSH_USERS=student SMTP_HOST=smtp.example.invalid SMTP_PORT=587 /src/scripts/setup-access.sh /root/first
-cmp "$dest" /src/systemd/ssh-user-limits.conf
+chmod 0755 /root/mock/systemctl
+printf 'y\n' | env SMTP_HOST=smtp.example.invalid SMTP_PORT=587 /src/scripts/setup-mail.sh /root/first
 test "$(postconf -h relayhost)" = '[smtp.example.invalid]:587'
 test "$(postconf -h smtp_tls_security_level)" = secure
-test -s /root/first/access/postfix/main.cf
+test -s /root/first/mail/postfix/main.cf
 # A later run which skips mail leaves the site relay configuration untouched.
-env SSH_USERS=student /src/scripts/setup-access.sh /root/again
-test ! -e "/root/again/access/user-$uid.conf"
+/src/scripts/setup-mail.sh /root/again
 test "$(postconf -h relayhost)" = '[smtp.example.invalid]:587'
-if env SSH_USERS=root /src/scripts/setup-access.sh /root/refused; then exit 1; fi
-test ! -e /etc/systemd/system/user-0.slice.d/90-lab.conf
 CONTAINER

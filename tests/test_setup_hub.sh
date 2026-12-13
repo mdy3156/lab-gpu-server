@@ -56,6 +56,11 @@ printf 'MANAGE_WEB=no\nMANAGE_SLURM=no\n' >/etc/lab-server/setup.conf
 setup() { printf 'y\n' | ./setup.sh --local; }
 # Start without Hub, then enable it and follow the standard upgrade path.
 echo MANAGE_HUB=no >> /etc/lab-server/setup.conf
+printf '%s\n' MANAGE_WEB=yes PORTAL_USERS=student >> /etc/lab-server/setup.conf
+if setup >/root/restricted.log 2>&1; then exit 1; fi
+grep -q 'PORTAL_USERS による制限' /root/restricted.log
+sed -i '/^MANAGE_WEB=yes$/d' /etc/lab-server/setup.conf
+sed -i 's/^PORTAL_USERS=.*/PORTAL_USERS=/' /etc/lab-server/setup.conf
 setup >/root/standalone.log
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
 test ! -e /opt/lab-server/requirements.txt && test -e /opt/lab-server/config/lab-server.toml

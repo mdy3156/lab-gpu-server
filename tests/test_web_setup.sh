@@ -46,7 +46,7 @@ install -d -m0700 /root/backups
 mkdir -p /mock /opt/lab-server
 cp -a --no-preserve=ownership /src/{scripts,systemd} /opt/lab-server/
 export PATH=/mock:$PATH
-export PORTAL_ADMINS=configuredadmin PORTAL_VPN_443_CONFIRMED=yes
+export PORTAL_ADMINS=configuredadmin  # Old environment overrides must not grant access.
 # Inject only the Nginx failures under test. PID 1 manages all services.
 cat > /mock/systemctl <<'MOCK'
 #!/bin/bash
@@ -265,11 +265,8 @@ done
 test ! -e /etc/nginx/lab-status-vpn-allow.conf
 sha256sum -c /root/installed
 sha256sum "$hub" /etc/nginx/{lab-server.d/status.conf,conf.d/lab-slurm-web.conf} >/root/preflight-config
-if env -u PORTAL_VPN_443_CONFIRMED PORTAL_VPN_8443_CONFIRMED=yes bash /src/scripts/setup-web.sh --preflight >/root/preflight-no-vpn.log 2>&1; then exit 1; fi
-grep -Fq 'TCP 443 requires' /root/preflight-no-vpn.log
+bash /src/scripts/setup-web.sh --preflight
 sha256sum -c /root/preflight-config
-if PORTAL_VPN_443_CONFIRMED=no PORTAL_VPN_8443_CONFIRMED=yes "${setup[@]}" </dev/null >/root/no-vpn.log 2>&1; then exit 1; fi
-grep -Fq 'TCP 443 requires' /root/no-vpn.log
 # Another service may use the former dashboard port.
 echo 'server { listen 127.0.0.2:8443; return 200 "unrelated"; }' >/etc/nginx/conf.d/unrelated-8443.conf
 systemctl reload nginx
@@ -358,8 +355,9 @@ xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
 "${webcurl[@]}" -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" "$base/auth/logout" >/dev/null
 [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$base/hardware/") == 302 ]]
 # Run the public entry point with an independently maintained cluster and no Hub.
-printf '%s\n' MANAGE_HUB=no MANAGE_WEB=yes MANAGE_SLURM=no PORTAL_ADMINS=configuredadmin PORTAL_VPN_443_CONFIRMED=yes >/etc/lab-server/setup.conf
+printf '%s\n' MANAGE_HUB=no MANAGE_WEB=yes MANAGE_SLURM=auto PORTAL_ADMINS=configuredadmin PORTAL_VPN_443_CONFIRMED=no SLURM_SYNC_USERS=no SSH_USERS=student ENABLE_SSH=yes >/etc/lab-server/setup.conf
 chmod 0600 /etc/lab-server/setup.conf
+useradd -m existinglogin
 unit=/etc/systemd/system/lab-slurm-web-agent.service
 before=$(systemctl show -p MainPID --value lab-slurm-web-agent)
 echo '# local customization' >> "$unit"
@@ -372,6 +370,15 @@ for _ in 1 2; do
     [[ $(curl --cacert /etc/ssl/certs/lab.crt -sS -o /dev/null -w '%{http_code}' https://localhost/hub/health) == 404 ]]
     [[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$base/") == "$base/auth/login" ]]
 done
+systemctl is-active --quiet lab-slurm-users.path
+sacctmgr -nP show assoc user=existinglogin format=Account,User | grep -qxF 'lab|existinglogin'
+test ! -f "/etc/systemd/system/user-$(id -u student).slice.d/90-lab.conf"
+useradd -m newlogin
+for _ in {1..30}; do
+    if sacctmgr -nP show assoc user=newlogin format=Account,User | grep -qxF 'lab|newlogin'; then break; fi
+    sleep 1
+done
+sacctmgr -nP show assoc user=newlogin format=Account,User | grep -qxF 'lab|newlogin'
 sha256sum -c /root/installed
 sha256sum -c /root/existing-tls
 CONTAINER

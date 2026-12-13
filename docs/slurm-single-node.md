@@ -19,7 +19,7 @@
 - `slurm-smd-slurmdbd`
 - `slurm-smd-slurmrestd`
 
-サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。メールリレーや通知設定の詳細は `docs/ssh-mail.md` を参照してください。
+サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。メールリレーや通知設定の詳細は `docs/mail.md` を参照してください。
 
 作業の前に、リポジトリのルートで `bash scripts/check-env.sh` を実行し、OS の版、`slurmd -C` の CPU とメモリ構成、NVIDIA ドライバーと GPU 枚数を確認します。既に Slurm を運用している場合は、`scontrol show node` と `scontrol show config` の出力も控えておきます。
 
@@ -65,7 +65,7 @@ sudo apt-get install --no-remove munge mariadb-server postfix bsd-mailx ./*.deb
 
 ## 3. セットアップスクリプトによる構成と確認
 
-Slurm に登録する利用者の Linux アカウントを事前に作成します。`/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）と `SLURM_USERS` を設定し、リポジトリ直下で `./setup.sh` を実行すると、内部から `scripts/setup-slurm.sh` が呼ばれて単一ノード構成を実施します。
+リポジトリ直下で `./setup.sh` を実行します。既定の `MANAGE_SLURM=auto` は `/etc/slurm/slurm.conf` がないか空のときに構成を行います。既存の構成を更新する場合は `MANAGE_SLURM=yes` を指定してください。
 
 スクリプトは次の流れで自動的に構成を進めます。
 
@@ -74,7 +74,7 @@ Slurm に登録する利用者の Linux アカウントを事前に作成しま�
 3. 設定候補を生成し、既存の `slurm.conf` やローカル `slurmdbd.conf` がある場合は `ClusterName`、`StateSaveLocation`、`SlurmdSpoolDir`、および既存の DB 接続設定を保持する。
 4. `scripts/deploy-slurm-config.sh diff` で設定差分を表示し、稼働中クラスタではキューが空であることを確認したうえで適用可否を尋ねる。
 5. `munge` と `mariadb` を起動し、既存 DB がある場合はダンプを取得する。新規時は `slurm/accounting.sql` で DB を初期化する。
-6. `slurmdbd` を起動し、クラスタ、`background` QoS、アカウント、`slurm/lab-policy.sacctmgr` による QoS ポリシー（`normal` と `background`）、および `SLURM_USERS` の登録コマンドを表示して確認後に適用する。
+6. `slurmdbd` を起動し、クラスタ、`background` QoS、アカウント、`slurm/lab-policy.sacctmgr` による QoS ポリシー（`normal` と `background`）の設定コマンドを表示して確認後に適用する。
 7. `slurmctld` と `slurmd` を有効化・起動し、ノード状態が `IDLE`、`ALLOCATED`、`MIXED` のいずれかかつ `gres/gpu=3` で応答することを確認する。
 
 既存の `/etc/slurm` で `Include` を使っている場合や、外部 SlurmDBD、複数パーティション、異なる `SlurmUser` を使用している場合は自動適用を中止します。その場合はバックアップ先に生成された候補ディレクトリを確認し、手動で統合してください。
@@ -91,15 +91,14 @@ sudo slurmd -G
 bash scripts/check-slurm.sh
 ```
 
-### ローカルユーザーの自動登録（`SLURM_SYNC_USERS`、オプトイン）
+### ローカルユーザーの自動登録
 
-既定では無効（`SLURM_SYNC_USERS=no`）です。ローカルの対話ユーザーを Slurm アカウント（`lab-server.toml` の `[slurm].account`、空欄時は既定 `lab`）へ自動登録したい場合のみ有効化します。
+`MANAGE_SLURM=auto` または `yes` で `./setup.sh` を実行すると、ローカルの対話ユーザーを Slurm アカウント（`lab-server.toml` の `[slurm].account`、空欄時は `lab`）に自動登録します。適用前に表示されるユーザー一覧を確認してください。初回設定後は Linux 側でアカウントを作るだけで登録されます。
 
-- **有効化**　`/etc/lab-server/setup.conf` に `SLURM_SYNC_USERS=yes` を設定し、`MANAGE_SLURM=auto` または `yes` で `./setup.sh` を実行します（`MANAGE_SLURM=no` ではエラーになります）。既存の Slurm 構成を変更せずに自動登録だけを有効にする場合は、`MANAGE_SLURM=auto` のまま `SLURM_USERS` を空欄にしてください。`./setup.sh` の適用確認前に対象の Linux ユーザー一覧が表示されるため、意図しないアカウントが含まれていないか確認してから進めます。
 - **再スキャン**　`lab-slurm-users.service` と `lab-slurm-users.path` が有効化され、セットアップ実行時、OS 起動時、および `/etc/passwd` 変更時（`adduser`・`useradd` による作成を含む）に未登録ユーザーを追加します。
 - **対象条件**　`/etc/login.defs` の `UID_MIN`〜`UID_MAX`（UID `0`・`65534` を除く）、`/etc/shells` に記載された対話シェル（末尾が `false`・`nologin` 以外、空欄は `/bin/sh` 扱い）、および小文字の安全なユーザー名（`[a-z_][a-z0-9_.-]*`）で、大文字小文字を区別せずユーザー名と UID が `/etc/passwd` 内で一意のアカウントが対象です。UID 範囲と対話シェルの条件に一致すれば、パスワードがロックされたアカウントやサービス用アカウントも対象になり得るため、すべてのサービスアカウントが自動除外される前提にはせず、適用前の一覧を必ず確認してください。
 - **挙動と運用上の禁止事項**　追加専用で既存の所属を維持します。Linux ユーザーの削除やシェル変更を行っても Slurm 側の削除や権限剥奪は行わず、Slurm 管理者権限も付与しません。自動登録が有効なまま Slurm の所属だけを削除しても、Linux 側のアカウントが条件を満たしたままだと再スキャン時に再登録されます。また、過去のジョブ帰属や会計履歴を守るため、ユーザー名と UID は削除・離籍後も再利用しないでください（`sacctmgr` で所属を削除しても再利用は安全になりません）。
-- **無効化**　`/etc/lab-server/setup.conf` を `SLURM_SYNC_USERS=no` に戻して `./setup.sh` を再実行すると、`lab-slurm-users.path` と `lab-slurm-users.service` を停止・無効化します。既存の Slurm 所属はそのまま維持されます。
+- **無効化**　`/etc/lab-server/setup.conf` を `MANAGE_SLURM=no` に変更して `./setup.sh` を再実行すると、`lab-slurm-users.path` と `lab-slurm-users.service` を停止・無効化します。既存の Slurm 所属はそのまま維持されます。
 
 有効化後の稼働ログと登録結果は次のコマンドで確認できます。
 
@@ -108,6 +107,10 @@ systemctl status lab-slurm-users.path lab-slurm-users.service
 journalctl -u lab-slurm-users.service -n 50 --no-pager
 sacctmgr -nP show assoc format=Cluster,Account,User
 ```
+
+### GPU 割り当ての確認
+
+`bash scripts/check-slurm-gpu-isolation.sh` は、GPU を要求しない Slurm ジョブと 1 枚要求するジョブで、アクセス可能なデバイス数がそれぞれ 0 枚と 1 枚かを検査します。ログインセッションの制限はセットアップの対象外です。
 
 ## 4. Ubuntu 24.04 からの移行準備
 

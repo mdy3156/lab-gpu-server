@@ -71,7 +71,6 @@ if scripts/setup-slurm.sh config/lab-server.toml /root/incomplete </dev/null; th
 test ! -e /root/incomplete/slurm-candidate
 test ! -e /root/service-actions
 mv /root/mail /usr/bin/mail
-export SLURM_USERS=student
 useradd -m student
 install -d -m0700 /root/{broken,first,again,busy,update}
 touch /root/mock/fail-slurmdbd
@@ -84,10 +83,10 @@ printf 'y\ny\n' | scripts/setup-slurm.sh config/lab-server.toml /root/first
 test "$(/usr/bin/scontrol -V)" = 'slurm 26.11.0'
 runuser -u slurm -- test -w /var/log/slurm/slurmctld.log || runuser -u slurm -- test -w /var/log/slurm
 /usr/sbin/slurmrestd -d list 2>&1 | grep -q v0.0.46
-sacctmgr -nP show assoc user=student format=Cluster,Account,User | grep -qxF 'lab-gpu-server|lab|student'
 useradd -m admin-student
 useradd -M -s /usr/sbin/nologin no-login
 LAB_SERVER_CONFIG=/src/config/lab-server.toml python3 -IB scripts/sync-slurm-users.py
+sacctmgr -nP show assoc user=student format=Cluster,Account,User | grep -qxF 'lab-gpu-server|lab|student'
 sacctmgr -nP show assoc user=admin-student format=Cluster,Account,User,DefaultQOS | grep -qxF 'lab-gpu-server|lab|admin-student|normal'
 test -z "$(sacctmgr -nP show assoc user=no-login format=User)"
 LAB_SERVER_CONFIG=/src/config/lab-server.toml python3 -IB scripts/sync-slurm-users.py >/root/sync-repeat

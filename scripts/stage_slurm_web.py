@@ -27,7 +27,7 @@ def render_hub(config, candidate):
     wanted = (item for item in map(clean, candidate.splitlines()) if item and item != INCLUDE)
     expected = next(wanted, None)
     scopes, rendered, servers = [], [], []
-    server_acl, location_acl = [], []
+    location_acl = []
     for raw in (config.read_text() if config.exists() else candidate).splitlines():
         line = clean(raw)
         if not line:
@@ -43,7 +43,8 @@ def render_hub(config, candidate):
                     ipaddress.ip_network(argument, strict=False)
                 except ValueError:
                     fail(f"Unsupported Hub ACL: {line}")
-            (location_acl if len(scopes) == 2 else server_acl).append(f"{verb} {argument};")
+            if len(scopes) == 2:
+                location_acl.append(f"{verb} {argument};")
             rendered.append(raw)
             continue
         if (expected or "").startswith("proxy_pass "):
@@ -71,22 +72,10 @@ def render_hub(config, candidate):
             scopes.pop()
     if expected is not None:
         fail(f"Incomplete Hub configuration at {config}.")
-    return "\n".join(rendered) + "\n", server_acl, location_acl
+    return "\n".join(rendered) + "\n", location_acl
 
 
-def render_routes(server_acl, location_acl, has_allowlist):
-    rules = location_acl or server_acl
-    policy = rules[:next((i + 1 for i, rule in enumerate(rules) if rule.endswith(" all;")), len(rules))]
-    restricted = policy[-1:] == ["deny all;"] and all(
-        not rule.startswith("allow ") or ipaddress.ip_network(rule.split()[1][:-1], strict=False).prefixlen > 0
-        for rule in policy[:-1]
-    )
-    external = os.environ.get("PORTAL_VPN_443_CONFIRMED", "no")
-    if external not in {"yes", "no"}:
-        sys.exit("PORTAL_VPN_443_CONFIRMED must be yes or no.")
-    if not restricted and not has_allowlist and external != "yes":
-        sys.exit("TCP 443 requires a restrictive Hub allow/deny ACL or /etc/nginx/lab-status-vpn-allow.conf. "
-                 "If an external firewall already limits TCP 443 to the site VPN, set PORTAL_VPN_443_CONFIRMED=yes.")
+def render_routes(location_acl):
     # Leave server-level access control inherited. Only a location / override
     # needs to be reproduced in the sibling dashboard locations.
     override = "\n".join("    " + rule for rule in location_acl)
@@ -117,16 +106,7 @@ def portal_settings(name):
     config = os.getenv("LAB_SERVER_CONFIG") or ROOT / "config/lab-server.toml"
     with open(config, "rb") as src:
         settings = tomllib.load(src)
-    hub = settings["jupyterhub"]
-    admins = os.environ["PORTAL_ADMINS"].split() if "PORTAL_ADMINS" in os.environ else hub["admin_users"]
-    if not isinstance(admins, list) or not all(isinstance(name, str) for name in admins):
-        sys.exit("jupyterhub.admin_users must be a list of Linux user names")
-    if type(hub["allow_all"]) is not bool:
-        sys.exit("jupyterhub.allow_all must be true or false")
-    users = os.getenv("PORTAL_USERS", "").split() or None
-    if users is None and (hub["authenticator_class"] not in ("pam", "jupyterhub.auth.PAMAuthenticator") or not hub["allow_all"]):
-        sys.exit("Set PORTAL_USERS in setup.conf before migrating a restricted or customized Hub login policy.")
-    return json.dumps(dict(host=name, users=users, admins=admins, lab_hub_job_name=settings["slurm"]["job_name"])) + "\n"
+    return json.dumps(dict(host=name, lab_hub_job_name=settings["slurm"]["job_name"])) + "\n"
 
 
 def stage(dest, hub, upstream, acl):
@@ -142,8 +122,8 @@ def stage(dest, hub, upstream, acl):
                 .replace("__LAB_SERVER_NAME__", name).replace("__LAB_SERVER_TLS_CERT__", cert)
                 .replace("__LAB_SERVER_TLS_KEY__", key)
                 .replace("proxy_pass http://127.0.0.1:8000;", f"proxy_pass {upstream};"))
-    vhost, server_acl, location_acl = render_hub(hub, template)
-    routes = render_routes(server_acl, location_acl, acl.is_file())
+    vhost, location_acl = render_hub(hub, template)
+    routes = render_routes(location_acl)
     maps = (NGINX / "slurm-web.conf.template").read_text().replace("__LAB_STATUS_ACL__", render_allowlist(acl))
     # A previous Nginx worker can also return a login redirect or an ACL denial.
     revision = hashlib.sha256((vhost + routes + maps).encode()).hexdigest()

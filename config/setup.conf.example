@@ -1,24 +1,15 @@
-# Installed once in /etc/lab-server/setup.conf. Use literal values without shell quotes.
-# auto configures a new cluster or registers SLURM_USERS. Packages must already be installed.
+# /etc/lab-server/setup.conf は初回のみ作成。値に引用符は不要。
+# Linux アカウントでログインし、sudo グループを管理者とする。
 MANAGE_HUB=yes
 MANAGE_SLURM=auto
 MANAGE_WEB=yes
-# Optional space-separated Linux users allowed to log in to the dashboard.
-PORTAL_USERS=
-# Additional portal administrators. Unset inherits the existing admin_users list.
-# PORTAL_ADMINS=
-# Set yes only after verifying that the external firewall restricts HTTPS 443
-# to the university VPN. Unnecessary when Nginx already enforces that ACL.
-PORTAL_VPN_443_CONFIRMED=no
-SLURM_USERS=
-SLURM_SYNC_USERS=no
-SSH_USERS=
-ENABLE_SSH=no
-# Empty values reuse the existing web settings / Nginx vhost and TLS paths.
+
+# 空欄なら既存のホスト名・証明書を引き継ぐ。
 LAB_SERVER_NAME=
 LAB_SERVER_TLS_CERT=
 LAB_SERVER_TLS_KEY=
-# Leave blank until the university confirms its relay configuration.
+
+# 大学のメールリレーを使う場合だけ指定する。
 SMTP_HOST=
 SMTP_PORT=
 SMTP_WRAPPER=no

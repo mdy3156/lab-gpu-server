@@ -83,7 +83,7 @@ try:
 finally:
     subprocess.run(["chage", "-E", "-1", "peer"], check=True)
 
-student, admin, configured_admin = login("student"), login("labadmin"), login("configuredadmin")
+student, admin, former_admin = login("student"), login("labadmin"), login("configuredadmin")
 own, other = submit("student", "mine"), submit("peer", "theirs")
 auth = requests.get(origin + "/status/api/clusters", headers=forged,
                     verify="/etc/ssl/certs/lab.crt", allow_redirects=False)
@@ -94,7 +94,7 @@ for suffix in ("api/anonymous", "api/login", "api/users"):
     assert student.get(origin + "/status/" + suffix, allow_redirects=False).status_code == 404
 for client, expected in ((student, {own: "student"}),
                          (admin, {own: "student", other: "peer"}),
-                         (configured_admin, {own: "student", other: "peer"})):
+                         (former_admin, {})):
     queue = {str(job["job_id"]): job["user_name"] for job in get(client, "/jobs")}
     assert queue == expected, (queue, expected)
     for job, owner in expected.items():
@@ -126,6 +126,7 @@ student = login("student")
 assert student.head(origin + "/status/manage/" + own).status_code == 204
 other_url = origin + "/status/manage/" + other
 assert student.get(other_url).status_code == 404
+assert former_admin.get(other_url).status_code == 404
 assert student.post(other_url, data={"action": "cancel", "_xsrf": student.cookies["_xsrf"]},
                     headers={"Origin": origin}).status_code == 404
 assert change(student, own, "cancel", password="wrong") == 403
@@ -140,10 +141,10 @@ assert subprocess.check_output(["squeue", "-h", "-j", own, "-o", "%j"], text=Tru
 assert change(student, own, "cancel") == 303
 assert change(admin, other, "cancel") == 303
 finished = {own: "student", hub_job: "student", other: "peer"}
-for client in (admin, configured_admin):
-    history = wait_for_history_ids(client, finished)
-    assert {job: history[job] for job in finished} == finished
-    assert get(client, f"/job/{other}")["user"] == "peer"
+history = wait_for_history_ids(admin, finished)
+assert {job: history[job] for job in finished} == finished
+assert get(admin, f"/job/{other}")["user"] == "peer"
+assert former_admin.get(api + f"/job/{other}").status_code == 404
 history = wait_for_history_ids(student, {own: "student"})
 assert history.get(own) == "student" and set(history.values()) == {"student"}
 assert other not in history and student.get(api + f"/job/{other}").status_code == 404

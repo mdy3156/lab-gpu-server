@@ -25,7 +25,7 @@ STUDENT, PEER, ADMIN, SUDO = [
 
 class PortalTest(AsyncHTTPTestCase):
     def get_app(self):
-        app = portal.application({"host": "localhost", "admins": ["admin"],
+        app = portal.application({"host": "localhost", "admins": ["sudoer"],
                                   "lab_hub_job_name": "jupyterhub-singleuser"}, KEY)
         self.users = {user.pw_name: user for user in (STUDENT, PEER, ADMIN, SUDO)}
         for name, user in self.users.items():
@@ -35,7 +35,7 @@ class PortalTest(AsyncHTTPTestCase):
             ("pwd.getpwall", {"side_effect": lambda: list(self.users.values())}),
             ("pwd.getpwuid", {"side_effect": {u.pw_uid: u for u in self.users.values()}.__getitem__}),
             ("grp.getgrnam", {"return_value": SimpleNamespace(gr_gid=27)}),
-            ("os.getgrouplist", {"side_effect": lambda user, gid: [gid, 27] if user == "sudoer" else [gid]}),
+            ("os.getgrouplist", {"side_effect": lambda user, gid: [gid, 27] if user == "admin" else [gid]}),
         ):
             patcher = patch(target, **kw)
             patcher.start()
@@ -53,7 +53,7 @@ class PortalTest(AsyncHTTPTestCase):
         for user, groups in (
             ("student", ["lab-portal-user", "lab-portal-uid-1001"]),
             ("admin", ["lab-portal-user", "lab-portal-uid-1003", "lab-portal-admin"]),
-            ("sudoer", ["lab-portal-user", "lab-portal-uid-1004", "lab-portal-admin"]),
+            ("sudoer", ["lab-portal-user", "lab-portal-uid-1004"]),
         ):
             private = self.request("/slurm-session", user)
             self.assertEqual(private.code, 204)
@@ -107,6 +107,7 @@ class PortalTest(AsyncHTTPTestCase):
             self.assertIn(b"&lt;script&gt; | title", response.body)
             self.assertNotIn(b"<script>", response.body)
             self.assertEqual(self.request("/status/manage/23_0", method="HEAD").code, 204)
+            self.assertEqual(self.request("/status/manage/22", "sudoer").code, 404)
             self.assertEqual(self.request("/status/manage/22", "admin").code, 200)
             self.assertNotIn("--user=1003", run_mock.call_args.args)
             self.assertEqual(run_mock.call_args.kwargs["owner"], ADMIN)

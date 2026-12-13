@@ -111,6 +111,9 @@ def migrate(source, defaults):
             elif key in ("partition", "account", "gres_type") and setting and not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", setting):
                 issues.append(f"[{section}] {key}: review Slurm identifier")
 
+    hub = site["jupyterhub"]
+    if hub.get("authenticator_class", "pam") not in ("pam", "jupyterhub.auth.PAMAuthenticator") or hub.get("allow_all", True) is not True:
+        issues.append("Review custom Hub login restrictions before removing authenticator_class and allow_all to use Linux PAM.")
     if not had_profiles and not any(additions.values()):
         return source, issues
 

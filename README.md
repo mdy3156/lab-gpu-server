@@ -7,7 +7,7 @@
 - [docs/usage.md](docs/usage.md)（学生向け利用手順）
 - [docs/slurm-single-node.md](docs/slurm-single-node.md)（管理者向け Slurm 単体構築・導入手順）
 - [docs/dashboard.md](docs/dashboard.md)（Slurm-web の導入・更新・切り戻し・24.04 からの移行注意）
-- [docs/ssh-mail.md](docs/ssh-mail.md)（管理者向け SSH・メール通知）
+- [docs/mail.md](docs/mail.md)（管理者向けメール通知）
 
 ## 対象環境と前提バージョン
 
@@ -40,14 +40,14 @@ cd ../lab-server-2404
 | 作業 | 手順 |
 | --- | --- |
 | 初回導入 | 下記の手順で必要なソフトウェアを用意してから `./setup.sh` を実行 |
-| 設定変更・利用者登録・コード更新 | 作業コピーで `./setup.sh` を実行 |
+| 設定変更・コード更新 | 作業コピーで `./setup.sh` を実行 |
 | OS パッケージ・Python 仮想環境の更新 | 保守時間を確保し、管理者が個別に更新した後で `./setup.sh` を実行 |
 | Hub のログ確認 | `sudo journalctl -fu jupyterhub` |
 | Hub の停止・再起動 | `sudo systemctl stop jupyterhub` または `sudo systemctl restart jupyterhub` |
 
 Nginx は HTTPS 443 で JupyterHub と Slurm-web（`/status/`）を公開します。管理者は、利用者のノートブックから管理者の閲覧セッションにアクセスされるリスクを避けるため、ダッシュボード専用のブラウザプロファイルを使ってください。
 
-**公開前に 443 の接続元制限を確認してください。** 既存の Nginx のアクセス制限を引き継ぎます。外部ファイアウォールで大学 VPN に限定している場合のみ `PORTAL_VPN_443_CONFIRMED=yes` を指定できます。旧 8443 の確認設定は引き継ぎません。[TLS 証明書と接続元制限の詳細](docs/dashboard.md#構成と-nginx-の役割)
+大学 VPN 内での利用を前提にしています。セットアップは既存の Nginx の接続元制限を維持します。新しい機械に移す場合は、HTTPS 443 の到達範囲をネットワーク側で確認してください。[TLS 証明書と接続元制限の詳細](docs/dashboard.md#構成と-nginx-の役割)
 
 HTTPS の設定は `MANAGE_WEB=yes` で `./setup.sh` を実行して反映します。旧版の `setup-nginx-https.sh` と `bind-lan-http.sh` がサーバーに残っていても実行しないでください。旧 Hub 内のジョブ操作画面を使っている場合は、Hub 更新時に Web も有効にして `/status/` へ移行してください。
 
@@ -66,7 +66,7 @@ cd ~/lab-gpu-server-admin
 
 ### 2. OS パッケージの導入
 
-必要な基本パッケージを導入します。SSH 制限を使う場合は `openssh-server`、SMTP リレーを使う場合は `ca-certificates`（SASL 利用時は `libsasl2-modules` も）を追加してください。
+必要な基本パッケージを導入します。SMTP リレーを使う場合は `ca-certificates`（SASL 利用時は `libsasl2-modules` も）を追加してください。
 
 ```bash
 sudo apt-get update
@@ -111,18 +111,25 @@ sudo test -e /etc/lab-server/setup.conf || sudo install -m 600 config/setup.conf
 sudoedit /etc/lab-server/setup.conf
 ```
 
-主な項目は次のとおりです。
+通常は初期値のまま使えます。サーバーを移すときはホスト名、証明書、メール中継先と `config/lab-server.toml` のリソース配分を確認してください。
 
-- `MANAGE_HUB=yes|no`（既定 `yes`） JupyterHub を管理しない場合は `no` を指定します。`MANAGE_HUB=no` かつ `MANAGE_WEB=yes` のときは HTTPS 443 に `/status/` と旧 `/hub/status/` からの転送だけを残し、`/hub/health` など他のパスには 404 を返します。
-- `MANAGE_SLURM=auto|yes|no`　`auto` は未構築時または `SLURM_USERS` 指定時に Slurm を構成します。`no` は既存 Slurm 26.11.0 と `normal` QoS を維持します。
-- `MANAGE_WEB=yes|no`　Slurm-web と独立ポータル（`lab-portal.service`、Linux PAM 認証）および Nginx の HTTPS 設定を管理します。
-- `PORTAL_USERS`・`PORTAL_ADMINS`・`PORTAL_VPN_443_CONFIRMED`　ダッシュボードの閲覧許可ユーザー、管理者、外部ファイアウォールによる 443 番ポートの VPN 制限確認を指定します。
-- `LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`　空欄なら既存の Web 設定や Nginx vhost の値を再利用します。
-- `SLURM_USERS`・`SSH_USERS`・`ENABLE_SSH`　Slurm 登録ユーザー、SSH の UID 制限対象、`openssh-server` の有効化を指定します。
-- `SLURM_SYNC_USERS=yes|no`（既定 `no`）　`yes` と `MANAGE_SLURM=auto`（または `yes`）を指定すると、ローカルの対話ユーザーを Slurm アカウント（既定 `lab`）へ追加専用で自動登録します。既存の所属を維持し、削除・権限剥奪や管理者権限の付与は行いません（詳細は [docs/slurm-single-node.md](docs/slurm-single-node.md)）。
-- `SMTP_HOST`・`SMTP_PORT`・`SMTP_WRAPPER`・`SMTP_SASL`　大学確認済みの SMTP リレーを設定します（空欄なら変更しません）。`SMTP_SASL=yes` 時は root 所有・`0600` の `/etc/postfix/lab-sasl-passwd` を事前に用意します。
+| 項目 | 既定の動作 |
+| --- | --- |
+| `MANAGE_HUB=yes` | JupyterHub を管理します。廃止時は `no` にします。 |
+| `MANAGE_SLURM=auto` | 未構築時だけ Slurm の構成を行い、既存環境でも Linux ユーザーを自動登録します。`yes` は構成も毎回確認し、`no` は構成と自動登録の両方を管理対象から外します。 |
+| `MANAGE_WEB=yes` | Slurm-web、PAM ポータル、Nginx の HTTPS 設定を管理します。 |
+| `LAB_SERVER_NAME`、`LAB_SERVER_TLS_CERT`、`LAB_SERVER_TLS_KEY` | 空欄なら既存のホスト名、証明書、秘密鍵を引き継ぎます。 |
+| `SMTP_HOST`、`SMTP_PORT`、`SMTP_WRAPPER`、`SMTP_SASL` | `SMTP_HOST` が空ならメール設定を維持します。設定例は [メール通知](docs/mail.md) を参照してください。 |
 
 `MANAGE_HUB=no` と `MANAGE_WEB=yes` を指定して Nginx の Hub 転送を外しても、既存の JupyterHub サービス自体の停止や無効化、データの削除は行いません。完全廃止が必要な場合は、保守時間に別途作業してください。
+
+### 利用者と管理者
+
+初回セットアップ後、利用者の追加は Linux の `adduser` だけで済みます。通常のローカルユーザーは Slurm に自動登録されます。登録条件と確認方法は [Slurm の運用手順](docs/slurm-single-node.md#ローカルユーザーの自動登録) を参照してください。
+
+- JupyterHub と Slurm-web は Linux の PAM で認証し、`sudo` グループのメンバーを管理者として扱います。個別の sudoers ルールは参照しません。Slurm の会計管理権限や Linux のグループ所属は変更しません。Hub は[ログイン時に管理者グループを確認](https://jupyterhub.readthedocs.io/en/stable/reference/api/auth.html#jupyterhub.auth.PAMAuthenticator.admin_groups)します。グループ変更後は再ログインしてください。
+- 旧版のユーザー指定、SSH 管理、VPN 確認の設定は削除できます。SSH サービスや既存のユーザー別リソース制限は変更しません。新規ホストでは SSH ログイン時の GPU 制限も作成しません。
+- 旧 `PORTAL_USERS` に名前がある場合や独自の Hub 認証を使っていた場合は、自動移行を止めます。PAM に移行する前にログイン対象を確認してください。旧 `PORTAL_ADMINS` や TOML の `admin_users` は管理者の判定に使いません。
 
 ### 実行コマンド
 
@@ -199,7 +206,7 @@ idle_timeout_seconds = 0
 
 Ubuntu 26.04 (amd64) の検証環境で、Python 3.14・JupyterHub 6.2.0・BatchSpawner 1.3.0・configurable-http-proxy 4.6.3 の組み合わせと、設定適用・バックアップ復元を確認しています。
 
-Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、`SLURM_SYNC_USERS=yes` による既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。本番環境での操作、OS 更新、物理 GPU、学内 VPN、メール配送は未検証です。
+Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。本番環境での操作、OS 更新、物理 GPU、学内 VPN、メール配送は未検証です。
 
 Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26.11.0、Slurm-web 8.0.0 公式 deb、Gunicorn を使用し、GPU を模擬しました。一般ユーザーと管理者のジョブ・履歴表示、テストジョブの操作、保守画面への退避、設定復元と TLS 証明書の再利用、443 での `/status/` の直接表示、Hub の有無による切替を確認しました。同じ環境で JupyterHub 6.2.0 を併用して `./setup.sh --local` を 2 回実行し、Hub ログイン画面の HTTP 200、PID の維持、dpkg の status ファイルと Rackslab の APT ソースのハッシュが変わらないことを確認しました。
 
@@ -208,5 +215,5 @@ Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26
 - 本番サーバーでの実運用操作と OS 再起動時のサービス連動
 - Ubuntu 24.04 から 26.04 への OS アップグレード手順
 - 物理 GPU 環境での GPU 隔離・枚数割当・Notebook 実行・ハードウェア監視表示
-- 大学 VPN 経由の HTTPS（443 番ポート）・SSH アクセス制御
+- 大学 VPN 経由の HTTPS（443 番ポート）の接続元制限
 - 大学の SMTP リレーを用いた実際のメール配送と通知受信

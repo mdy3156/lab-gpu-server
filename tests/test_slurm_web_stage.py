@@ -20,8 +20,7 @@ class SlurmWebStageTest(unittest.TestCase):
         self.acl = root / "allow.conf"
         env = patch.dict(os.environ, clear=True, LAB_SERVER_NAME="lab.example.edu",
                          LAB_SERVER_TLS_CERT="/etc/ssl/test/fullchain.pem",
-                         LAB_SERVER_TLS_KEY="/etc/ssl/test/privkey.pem",
-                         PORTAL_VPN_443_CONFIRMED="yes")
+                         LAB_SERVER_TLS_KEY="/etc/ssl/test/privkey.pem")
         env.start()
         self.addCleanup(env.stop)
 
@@ -33,8 +32,7 @@ class SlurmWebStageTest(unittest.TestCase):
         revision = self.render()
         self.assertIn("https://lab.example.edu/status", (self.dest / "gateway.ini").read_text())
         portal = json.loads((self.dest / "portal.json").read_text())
-        self.assertEqual(portal["admins"], ["admin"])
-        self.assertEqual(portal["users"], ["admin", "student"])
+        self.assertEqual(set(portal), {"host", "lab_hub_job_name"})
         vhost = (self.dest / "lab-slurm-web.conf").read_text()
         self.assertIn("map $uri $lab_status_gateway_allowed", vhost)
         self.assertNotIn("$http_authorization", vhost)
@@ -51,10 +49,9 @@ class SlurmWebStageTest(unittest.TestCase):
             self.render()
         self.assertEqual((self.dest / "policy.ini").read_text(), "local policy")
 
-    def test_web_only_requires_network_restriction(self):
-        os.environ.update(MANAGE_HUB="no", PORTAL_VPN_443_CONFIRMED="no")
-        with self.assertRaisesRegex(SystemExit, "TCP 443"):
-            self.render()
+    def test_web_only_preserves_optional_network_restrictions(self):
+        os.environ["MANAGE_HUB"] = "no"
+        self.render("no-acl")
         self.acl.write_text("allow 0.0.0.0/0;\n")
         with self.assertRaisesRegex(SystemExit, "allowlist"):
             self.render()
@@ -64,23 +61,3 @@ class SlurmWebStageTest(unittest.TestCase):
         self.assertIn("default 1;", (self.dest / "lab-slurm-web.conf").read_text())
         self.acl.write_text("allow 192.0.2.1;\n")
         self.assertNotEqual(revision, self.render("updated"))
-
-    def test_restricted_hub_needs_explicit_portal_users(self):
-        config = self.hub.with_name("lab-server.toml")
-        config.write_text("""[jupyterhub]
-authenticator_class = "pam"
-allow_all = false
-admin_users = ["admin"]
-[slurm]
-job_name = "hub"
-""")
-        os.environ["LAB_SERVER_CONFIG"] = str(config)
-        with self.assertRaisesRegex(SystemExit, "PORTAL_USERS"):
-            self.render()
-        self.assertFalse(self.dest.exists())
-        os.environ["PORTAL_USERS"] = "admin"
-        self.render()
-        portal = json.loads((self.dest / "portal.json").read_text())
-        self.assertEqual(portal["admins"], ["admin"])
-        self.assertEqual(portal["users"], ["admin"])
-        self.assertEqual(portal["lab_hub_job_name"], "hub")

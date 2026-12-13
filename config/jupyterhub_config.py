@@ -58,9 +58,9 @@ for key in ("bind_url", "hub_bind_url", "hub_connect_url"):
 
 c.JupyterHub.cookie_secret_file = str(BASE_DIR / "state/jupyterhub_cookie_secret")
 c.JupyterHub.db_url = f"sqlite:///{BASE_DIR}/state/jupyterhub.sqlite"
-c.JupyterHub.authenticator_class = hub["authenticator_class"]
-c.Authenticator.allow_all = hub["allow_all"]
-c.Authenticator.admin_users = set(hub["admin_users"])
+c.JupyterHub.authenticator_class = "jupyterhub.auth.PAMAuthenticator"
+c.Authenticator.allow_all = True
+c.PAMAuthenticator.admin_groups = {"sudo"}
 
 c.JupyterHub.spawner_class = SlurmSpawner
 c.Spawner.default_url = hub["default_url"]

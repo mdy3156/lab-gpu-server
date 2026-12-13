@@ -18,6 +18,7 @@ from jupyter_server.serverapp import ServerApp
 from jupyter_server.services.kernels.kernelmanager import MappingKernelManager
 from jupyter_server_terminals.app import TerminalsExtensionApp
 from jupyterhub.apihandlers import default_handlers
+from jupyterhub.auth import PAMAuthenticator
 from tornado.web import HTTPError
 from traitlets.config import Config
 
@@ -33,6 +34,22 @@ def load_config(path=TOML):
 
 
 class HubTests(unittest.TestCase):
+    def test_linux_admin_group(self):
+        config = load_config()
+        self.assertTrue(config.Authenticator.allow_all)
+        auth = PAMAuthenticator(config=config)
+        self.assertEqual(auth.admin_groups, {"sudo"})
+        self.assertFalse(auth.admin_users)
+
+        async def check_groups():
+            with (patch.object(auth, "_getgrnam", return_value=SimpleNamespace(gr_gid=27)),
+                  patch.object(auth, "_getpwnam", return_value=SimpleNamespace(pw_gid=1001)),
+                  patch.object(auth, "_getgrouplist", side_effect=[[1001, 27], [1001]])):
+                self.assertTrue(await auth.is_admin(None, {"name": "student"}))
+                self.assertFalse(await auth.is_admin(None, {"name": "student"}))
+
+        asyncio.run(check_groups())
+
     def test_actual_batchspawner_submission(self):
         config = load_config()
         self.assertEqual(config.JupyterHub.authenticator_class, "jupyterhub.auth.PAMAuthenticator")

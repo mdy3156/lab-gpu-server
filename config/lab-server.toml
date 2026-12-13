@@ -13,10 +13,6 @@ bind_url = "http://127.0.0.1:8000"
 hub_bind_url = "http://127.0.0.1:8081"
 hub_connect_url = ""
 
-authenticator_class = "jupyterhub.auth.PAMAuthenticator"
-allow_all = true
-admin_users = []
-
 default_url = "/lab"
 start_timeout = 600
 http_timeout = 120

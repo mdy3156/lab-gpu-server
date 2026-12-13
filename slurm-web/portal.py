@@ -54,10 +54,7 @@ class PortalHandler(web.RequestHandler):
         return None
 
     async def verify_password(self, username, password):
-        allowed = self.settings["users"]
         if not username or not password or "\0" in username or "\0" in password:
-            return False
-        if allowed is not None and username not in allowed:
             return False
 
         def verify():
@@ -91,7 +88,7 @@ class SlurmSession(PortalHandler):
             return
         login = pwd.getpwnam(self.current_user)
         groups = ["lab-portal-user", f"lab-portal-uid-{login.pw_uid}"]
-        if slurm_actions.is_admin(login, self.settings["admins"]):
+        if slurm_actions.is_admin(login):
             groups.append("lab-portal-admin")
         now = int(time.time())
         token = jwt.encode(
@@ -143,7 +140,7 @@ class Logout(PortalHandler):
 
 class Job(PortalHandler):
     def target(self, job_id):
-        return slurm_actions.get_job(job_id, self.current_user, self.settings["admins"])
+        return slurm_actions.get_job(job_id, self.current_user)
 
     @web.authenticated
     async def head(self, job_id):

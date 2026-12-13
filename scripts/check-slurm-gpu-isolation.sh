@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run in a restricted student's SSH session on the single compute node.
+# Check device access inside Slurm allocations as an ordinary lab user.
 probe='
 import glob, os, re, sys
 paths = [p for p in glob.glob("/dev/nvidia*") if re.fullmatch(r"/dev/nvidia[0-9]+", p)]
@@ -19,6 +19,5 @@ print("Accessible GPUs:", visible)
 if len(visible) != int(sys.argv[1]):
     sys.exit("GPU access differs from allocation")
 '
-python3 -c "$probe" 0
 srun --immediate=30 --time=00:01:00 -N1 -n1 -c1 --mem=256M python3 -c "$probe" 0
 srun --immediate=30 --time=00:01:00 -N1 -n1 -c1 --mem=256M --gres=gpu:1 python3 -c "$probe" 1
