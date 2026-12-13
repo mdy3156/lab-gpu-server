@@ -35,6 +35,7 @@ def load_config(path=TOML):
 class HubTests(unittest.TestCase):
     def test_actual_batchspawner_submission(self):
         config = load_config()
+        self.assertEqual(config.JupyterHub.authenticator_class, "jupyterhub.auth.PAMAuthenticator")
         self.assertIs(config.JupyterHub.spawner_class, SlurmSpawner)
         spawner = SlurmSpawner(config=config, req_username="student",
                                req_homedir="/home/student", req_keepvars="USER,HOME,JUPYTERHUB_API_TOKEN")

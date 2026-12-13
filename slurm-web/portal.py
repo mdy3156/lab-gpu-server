@@ -11,7 +11,7 @@ import jwt
 import pamela
 from tornado import httpserver, netutil, web
 
-from slurm_actions import JOB_ID, JobActions, is_admin
+import slurm_actions
 
 BASE = "/status/"
 COOKIE = "lab_portal_session"
@@ -27,11 +27,7 @@ def compatible_login(name):
 
 
 class PortalHandler(web.RequestHandler):
-    dashboard_url = BASE
     log = logging.getLogger(SERVICE)
-
-    def site_host(self):
-        return self.settings["host"]
 
     def set_default_headers(self):
         self.set_header("Cache-Control", "private, no-store")
@@ -39,7 +35,7 @@ class PortalHandler(web.RequestHandler):
         self.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
     def prepare(self):
-        if self.request.method == "POST" and self.request.headers.get("Origin") != "https://" + self.site_host():
+        if self.request.method == "POST" and self.request.headers.get("Origin") != "https://" + self.settings["host"]:
             raise web.HTTPError(403)
 
     def get_current_user(self):
@@ -56,14 +52,6 @@ class PortalHandler(web.RequestHandler):
                 pass
             sessions.pop(key, None)
         return None
-
-    @property
-    def actor(self):
-        return self.current_user
-
-    @property
-    def admin_users(self):
-        return self.settings["admins"]
 
     async def verify_password(self, username, password):
         allowed = self.settings["users"]
@@ -103,7 +91,7 @@ class SlurmSession(PortalHandler):
             return
         login = pwd.getpwnam(self.current_user)
         groups = ["lab-portal-user", f"lab-portal-uid-{login.pw_uid}"]
-        if is_admin(login, self.admin_users):
+        if slurm_actions.is_admin(login, self.settings["admins"]):
             groups.append("lab-portal-admin")
         now = int(time.time())
         token = jwt.encode(
@@ -153,8 +141,63 @@ class Logout(PortalHandler):
         self.redirect(BASE + "auth/login", status=303)
 
 
-class Job(JobActions, PortalHandler):
-    pass
+class Job(PortalHandler):
+    def target(self, job_id):
+        return slurm_actions.get_job(job_id, self.current_user, self.settings["admins"])
+
+    @web.authenticated
+    async def head(self, job_id):
+        await self.target(job_id)
+        self.set_status(204)
+
+    @web.authenticated
+    async def get(self, job_id):
+        job = await self.target(job_id)
+        self.render(
+            "job_control.html",
+            job_id=job.job_id, name=job.name, owner=job.owner.pw_name, state=job.state,
+            dashboard_url=BASE, stamp=job.stamp, xsrf=self.xsrf_token.decode(),
+            rename=job.state == "PENDING" and job.name != self.settings["lab_hub_job_name"],
+        )
+
+    @web.authenticated
+    async def post(self, job_id):
+        job = await self.target(job_id)
+        action = self.get_body_argument("action")
+        if action == "cancel":
+            # The single-job RPC handles SLUID directly. The bulk --ctld path
+            # can report success without signalling the job.
+            args = ("/usr/bin/scancel", job.mutation_id)
+        elif action == "rename":
+            new = self.get_body_argument("name").strip()
+            reserved = self.settings["lab_hub_job_name"]
+            if job.state != "PENDING" or reserved in (job.name, new) or not 0 < len(new) <= 80 or not new.isprintable():
+                raise web.HTTPError(400, "Invalid name or job state")
+            if new == job.name:
+                raise web.HTTPError(409, reason="The job already has that name.")
+            args = ("/usr/bin/scontrol", "update", f"JobId={job.mutation_id}", f"JobName={new}")
+        else:
+            raise web.HTTPError(400)
+        login = self.current_user
+        if not await self.verify_password(login, self.get_body_argument("password", strip=False)):
+            raise web.HTTPError(403, "PAM authentication failed")
+        current = await self.target(job_id)
+        if current != job or self.get_body_argument("stamp") != job.stamp:
+            raise web.HTTPError(409, "Job changed; reopen the confirmation page")
+        await slurm_actions.slurm(*args, owner=job.owner)
+        if action == "cancel":
+            await slurm_actions.confirm_cancel(job)
+        else:
+            try:
+                renamed = await self.target(job_id)
+            except web.HTTPError as err:
+                if err.status_code != 404:
+                    raise
+                raise web.HTTPError(409, reason="Slurm did not confirm the rename.") from err
+            if renamed._replace(name=job.name, state=job.state) != job or renamed.name != new:
+                raise web.HTTPError(409, reason="Slurm did not confirm the rename.")
+        self.log.info("Slurm %s by %s: job=%s owner=%s", action, login, job.job_id, job.owner.pw_name)
+        self.redirect(BASE, status=303)
 
 
 def application(config, jwt_key):
@@ -164,7 +207,7 @@ def application(config, jwt_key):
         (BASE + "api/pam/session", BrowserSession),
         (BASE + "auth/login", Login),
         (BASE + "auth/logout", Logout),
-        (BASE + rf"manage/({JOB_ID})", Job),
+        (BASE + rf"manage/({slurm_actions.JOB_ID})", Job),
     ], **config, jwt_key=jwt_key, login_url=BASE+"auth/login", xsrf_cookies=True,
         xsrf_cookie_kwargs=dict(path=BASE, secure=True, httponly=True, samesite="Strict"),
         template_path=str(Path(__file__).parent), pam_slots=asyncio.Semaphore(4), sessions={})

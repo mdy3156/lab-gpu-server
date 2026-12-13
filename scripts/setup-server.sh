@@ -100,6 +100,8 @@ while IFS= read -r line || [[ -n $line ]]; do
   [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
   export "$key=${line#*=}"
 done < "$site"
+MANAGE_HUB=${MANAGE_HUB:-yes}
+MANAGE_WEB=${MANAGE_WEB:-yes}
 for key in MANAGE_HUB MANAGE_WEB SLURM_SYNC_USERS PORTAL_VPN_443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
@@ -116,11 +118,18 @@ print(f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "") + url.path
 PYURL
 )
 
-if [[ ${MANAGE_WEB:-yes} == yes ]]; then
+web=0
+if [[ $MANAGE_WEB == yes ]]; then
+  web=1
   LAB_SERVER_CONFIG="$candidate" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh --preflight
+elif [[ -f /etc/lab-server/web.conf ]]; then
+  if [[ $MANAGE_HUB == yes ]] && grep -qxF hub-job-control-v1 /etc/lab-server/web.conf; then
+    fail "旧 Hub のジョブ操作画面を利用中です。先に MANAGE_WEB=yes で /status/ へ移行してください。"
+  fi
+  echo "既存 Web サービスの設定は今回適用しません。"
 fi
 
-if [[ ${MANAGE_HUB:-yes} == yes ]]; then
+if [[ $MANAGE_HUB == yes ]]; then
   if [[ -e "${SERVICE_LINK}" || -L "${SERVICE_LINK}" ]]; then
     if [[ ! -L "${SERVICE_LINK}" || "$(readlink -f "${SERVICE_LINK}")" != "${INSTALL_DIR}/systemd/jupyterhub.service" ]]; then
       echo "ERROR: review the existing service at ${SERVICE_LINK} before installing." >&2
@@ -131,12 +140,10 @@ if [[ ${MANAGE_HUB:-yes} == yes ]]; then
   if [[ -n $fragment && $(realpath -m "$fragment") != "$INSTALL_DIR/systemd/jupyterhub.service" ]]; then
     fail "別の JupyterHub ユニットが存在します。サービス構成を確認してください: $fragment"
   fi
+  bash scripts/check-prerequisites.sh hub > "$backup/hub-versions"
 fi
 
 bash scripts/check-prerequisites.sh access
-if [[ ${MANAGE_HUB:-yes} == yes ]]; then
-  bash scripts/check-prerequisites.sh hub > "$backup/hub-versions"
-fi
 manage_slurm=0
 case ${MANAGE_SLURM:-auto} in
   auto) if [[ -n ${SLURM_USERS:-} || ! -s /etc/slurm/slurm.conf ]]; then manage_slurm=1; fi ;;
@@ -154,9 +161,6 @@ else
   available_qos=$(sacctmgr -nP show qos normal format=Name)
   [[ $available_qos == normal ]] || fail "既存 Slurm で normal QoS を確認できません。MANAGE_SLURM=yes で設定を確認できます。"
 fi
-web=0
-[[ ${MANAGE_WEB:-yes} == yes ]] && web=1
-[[ $web == 1 || ! -f /etc/lab-server/web.conf ]] || echo "既存 Web サービスの設定は今回適用しません。"
 
 # Include independently updated runtimes even when requirements.txt is unchanged.
 hub_settings_hash() {
@@ -166,13 +170,14 @@ hub_settings_hash() {
 }
 marker="$INSTALL_DIR/state/setup-hub.sha256"
 hub_change=0
-if ! cmp -s requirements.txt "$INSTALL_DIR/requirements.txt"; then hub_change=1; fi
-for file in config/*.py config/*.html systemd/jupyterhub.service bin/*; do
-  if ! cmp -s "$file" "$INSTALL_DIR/$file"; then hub_change=1; fi
-done
-if ! cmp -s "$candidate" "$config"; then hub_change=1; fi
-if [[ ! -f $marker || ! -f $config ]] || ! hub_settings_hash | cmp -s - "$marker"; then hub_change=1; fi
-if [[ ${MANAGE_HUB:-yes} == no ]]; then hub_change=0; fi
+if [[ $MANAGE_HUB == yes ]]; then
+  for file in requirements.txt config/jupyterhub_config.py systemd/jupyterhub.service bin/*; do
+    if ! cmp -s "$file" "$INSTALL_DIR/$file"; then hub_change=1; break; fi
+  done
+  if ! cmp -s "$candidate" "$config" || [[ ! -f $marker ]] || ! hub_settings_hash | cmp -s - "$marker"; then
+    hub_change=1
+  fi
+fi
 active=0
 systemctl is-active --quiet jupyterhub && active=1
 check_hub_jobs() {
@@ -217,7 +222,7 @@ sync_to_install_dir() {
   if [[ -e "${INSTALL_DIR}/config/lab-server.toml" ]]; then
     exclude_config+=(--exclude=config/lab-server.toml)
   fi
-  if [[ ${MANAGE_HUB:-yes} == no ]]; then
+  if [[ $MANAGE_HUB == no ]]; then
     exclude_config+=(--exclude=bin --exclude=config --exclude=requirements.txt --exclude=systemd/jupyterhub.service)
   fi
   tar "${exclude_config[@]}" --exclude='config/*.local.toml' --exclude=config/jupyterhub.env \
@@ -281,7 +286,7 @@ if (( hub_change )); then
   hub_modified=1
 fi
 sync_to_install_dir
-if [[ ${MANAGE_HUB:-yes} == yes || ! -e $config ]] && ! cmp -s "$candidate" "$config"; then
+if [[ $MANAGE_HUB == yes || ! -e $config ]] && ! cmp -s "$candidate" "$config"; then
   [[ -d $(dirname "$config") ]] || install -d -m0755 "$(dirname "$config")"
   tmp=$(mktemp "$(dirname "$config")/.lab-server.XXXXXXXX")
   cp "$candidate" "$tmp"
@@ -290,11 +295,10 @@ if [[ ${MANAGE_HUB:-yes} == yes || ! -e $config ]] && ! cmp -s "$candidate" "$co
 fi
 if (( hub_change )); then
   install -d -m 0700 "${INSTALL_DIR}/state"
-  install -d -m 0755 "${INSTALL_DIR}/logs"
 
   LAB_SERVER_CONFIG="$config" "$INSTALL_DIR/venv/bin/jupyterhub" upgrade-db -f "$INSTALL_DIR/config/jupyterhub_config.py"
 fi
-if [[ ${MANAGE_HUB:-yes} == yes ]]; then
+if [[ $MANAGE_HUB == yes ]]; then
   activation_attempted=1
   if [[ ! -e $SERVICE_LINK ]]; then
     new_link=1

@@ -60,6 +60,10 @@ setup >/root/standalone.log
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
 test ! -e /opt/lab-server/requirements.txt && test -e /opt/lab-server/config/lab-server.toml
 sed -i '/^MANAGE_HUB=no$/d' /etc/lab-server/setup.conf
+printf '%s\n' localhost /etc/site.crt /etc/site.key hub-job-control-v1 >/etc/lab-server/web.conf
+if setup >/root/legacy.log 2>&1; then exit 1; fi
+grep -q 'MANAGE_WEB=yes' /root/legacy.log
+rm /etc/lab-server/web.conf
 if setup >/root/missing.log 2>&1; then exit 1; fi
 grep -q 'Prepare the Hub virtual environment' /root/missing.log
 test ! -e /run/fixture-hub
@@ -68,9 +72,14 @@ python3 -m venv /opt/lab-server/venv
 setup > /root/install.log 2>&1 || { cat /root/install.log /root/hub.log; exit 1; }
 db=/opt/lab-server/state/jupyterhub.sqlite
 test -s "$db"
+test ! -e /opt/lab-server/config/job_control.py
+test -s /opt/lab-server/slurm-web/slurm_actions.py
 pid=$(cat /run/fixture-hub)
 secret=$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)
+# A portal-only update must not interrupt a running Hub.
+echo '# prior web revision' >> /opt/lab-server/slurm-web/slurm_actions.py
 setup > /root/repeat.log
+cmp /src/slurm-web/slurm_actions.py /opt/lab-server/slurm-web/slurm_actions.py
 grep -q 'Hub 更新=0' /root/repeat.log
 test "$pid" = "$(cat /run/fixture-hub)"
 mkdir -p /var/lib/lab-server

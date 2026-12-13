@@ -4,33 +4,10 @@ set -euo pipefail
 umask 077
 
 die() { echo "$*" >&2; exit 1; }
-ask() {
-  local answer
-  read -r -p "$1 [$2]: " answer || die "Input required: $1"
-  REPLY=${answer:-$2}
-}
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 [[ $EUID == 0 && $# == 1 ]] || die "Usage: sudo bash scripts/setup-web.sh {--preflight|BACKUP_DIR}"
-bash "$root/scripts/check-prerequisites.sh" client
-for package in python3-slurm-web slurm-web-agent slurm-web-gateway; do
-  installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || :)
-  [[ $installed == "installed 8.0.0-1.ubuntu2604" ]] ||
-    die "Require Rackslab $package 8.0.0-1.ubuntu2604, found ${installed:-missing}."
-done
-for package in sysstat nginx curl openssl gunicorn python3-pamela python3-tornado python3-jwt; do
-  [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) == installed ]] ||
-    die "Missing web prerequisite: $package"
-done
-[[ -x /usr/bin/gunicorn && -x /usr/bin/slurm-web && -r /usr/share/slurm-web/wsgi/gateway/slurm-web-gateway.py ]] ||
-  die "Missing Gunicorn or Rackslab executables or gateway WSGI module."
-/usr/bin/python3 -IB -c 'import gunicorn, jwt, pamela, tornado, slurmweb.apps.agent, slurmweb.apps.gateway'
-case $(getent passwd slurm-web | cut -d: -f7) in
-  */nologin|*/false) ;;
-  *) die "Require the non-interactive slurm-web package account." ;;
-esac
-[[ $(id -u slurm-web) != 0 && $(id -gn slurm-web) == slurm-web ]] ||
-  die "Review the slurm-web account and primary group."
+bash "$root/scripts/check-prerequisites.sh" web
 preflight=0
 if [[ $1 == --preflight ]]; then
   preflight=1
@@ -85,23 +62,11 @@ echo "HTTPS: $LAB_SERVER_NAME  証明書: $LAB_SERVER_TLS_CERT  秘密鍵: $LAB_
 LAB_SERVER_NAME=${LAB_SERVER_NAME,,}
 export LAB_SERVER_NAME LAB_SERVER_TLS_CERT LAB_SERVER_TLS_KEY
 portal_origin=https://$LAB_SERVER_NAME
-bash "$root/scripts/stage-slurm-web.sh" "$work"
-ui=$(sed -n 's/^path=//p' "$work/gateway.ini")
-if [[ ! -d $ui/assets || ! -s $ui/index.html ]] ||
-   ! runuser -u slurm-web -- grep -Fq 'src="/status/assets/' "$ui/index.html"; then
-  die "Prepare the patched Slurm-web UI at $ui before setup."
-fi
-[[ -z $(find "$ui" \( ! -user root -o -perm /022 -o ! -type f ! -type d \) -print -quit) ]] ||
-  die "Unsafe Slurm-web UI files in $ui."
-printf '%s\n' "$LAB_SERVER_NAME" "$LAB_SERVER_TLS_CERT" "$LAB_SERVER_TLS_KEY" pam-native-v3 > "$work/web.conf"
 # Match the Hub endpoint that the parent verified, including site-specific ports.
 health_url=${LAB_SETUP_HUB_HEALTH_URL:-http://127.0.0.1:8000/hub/health}
 origin_pattern='^(https?://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]+)?)/'
 [[ $health_url =~ $origin_pattern ]] || die "Invalid Hub upstream URL"
 upstream=${BASH_REMATCH[1]}
-sed -e "s|__LAB_SERVER_NAME__|$LAB_SERVER_NAME|g" -e "s|__LAB_SERVER_TLS_CERT__|$LAB_SERVER_TLS_CERT|g" \
-    -e "s|__LAB_SERVER_TLS_KEY__|$LAB_SERVER_TLS_KEY|g" -e "s|proxy_pass http://127.0.0.1:8000;|proxy_pass $upstream;|" "$root/nginx/jupyterhub.conf" > "$work/hub.conf"
-
 # Preserve stock Hub settings and transfer its effective literal network rules.
 # Unknown includes may add auth or access rules that cannot be copied safely.
 for extra in /etc/nginx/lab-server.d/*.conf; do
@@ -113,15 +78,25 @@ nginx -t 2>"$backup/nginx-before.log" ||
 if grep -Fq 'conflicting server name' "$backup/nginx-before.log"; then
   die "Resolve existing conflicting Nginx server names before sharing HTTPS 443."
 fi
-python3 "$root/scripts/render-slurm-web-origin.py" "$hub" "$work/hub.conf" "$work/status.conf"
-# Old workers can also return a login redirect or an ACL denial after SIGHUP.
-revision=$(cat "$work"/{hub,status,lab-slurm-web}.conf | sha256sum | cut -d' ' -f1)
-sed -i "s/__LAB_STATUS_REVISION__/$revision/" "$work/lab-slurm-web.conf"
+revision=$(python3 -IB "$root/scripts/stage_slurm_web.py" "$work" "$hub" "$upstream")
+ui=$(sed -n 's/^path=//p' "$work/gateway.ini")
+if [[ ! -d $ui/assets || ! -s $ui/index.html ]] ||
+   ! runuser -u slurm-web -- grep -Fq 'src="/status/assets/' "$ui/index.html"; then
+  die "Prepare the patched Slurm-web UI at $ui before setup."
+fi
+[[ -z $(find "$ui" \( ! -user root -o -perm /022 -o ! -type f ! -type d \) -print -quit) ]] ||
+  die "Unsafe Slurm-web UI files in $ui."
 
 status_snippet=/etc/nginx/lab-server.d/status.conf
 web_map=/etc/nginx/conf.d/lab-slurm-web.conf
-legacy_status() {
-  cmp -s "$root/nginx/status-maintenance.conf" "$1" ||
+maintenance="$root/nginx/status-maintenance.conf"
+legacy_ingress() {
+  if [[ $1 == "$web_map" ]]; then
+    [[ ! -s $1 ]] && cmp -s "$maintenance" "$status_snippet"
+    return
+  fi
+  [[ $1 == "$status_snippet" ]] || return 1
+  cmp -s "$maintenance" "$1" ||
   cmp -s "$root/nginx/legacy-status.conf" "$1" ||
   sed 's|^location \^~ /status/|location = /status/|' "$root/nginx/legacy-status.conf" | cmp -s - "$1"
 }
@@ -136,30 +111,11 @@ check_merge() {
   [[ ! -L $installed && -f $installed ]] ||
     die "Preserved non-regular $installed. Merge the HTTPS 443 configuration manually."
   cmp -s "$candidate" "$installed" && return 0
-  if managed_file "$installed"; then return 0; fi
-  if [[ $installed == "$status_snippet" ]] && legacy_status "$installed"; then return 0; fi
-  if [[ $installed == "$web_map" && ! -s $installed ]] &&
-      cmp -s "$root/nginx/status-maintenance.conf" "$status_snippet"; then return 0; fi
+  if managed_file "$installed" || legacy_ingress "$installed"; then return 0; fi
   die "Preserved customized $installed. Review the HTTPS 443 dashboard template and merge its ACL separately before retrying."
 }
 check_merge "$work/status.conf" "$status_snippet"
 check_merge "$work/lab-slurm-web.conf" "$web_map"
-python3 - "${LAB_SERVER_CONFIG:-$root/config/lab-server.toml}" > "$work/portal.json" <<'PYCONF'
-import json, os, sys, tomllib
-with open(sys.argv[1], "rb") as src:
-    settings = tomllib.load(src)
-hub = settings["jupyterhub"]
-admins = os.environ["PORTAL_ADMINS"].split() if "PORTAL_ADMINS" in os.environ else hub["admin_users"]
-if not isinstance(admins, list) or not all(isinstance(name, str) for name in admins):
-    sys.exit("jupyterhub.admin_users must be a list of Linux user names")
-if type(hub["allow_all"]) is not bool:
-    sys.exit("jupyterhub.allow_all must be true or false")
-users = os.getenv("PORTAL_USERS", "").split() or None
-if users is None and (hub["authenticator_class"] not in ("pam", "jupyterhub.auth.PAMAuthenticator") or not hub["allow_all"]):
-    sys.exit("Set PORTAL_USERS in setup.conf before migrating a restricted or customized Hub login policy.")
-print(json.dumps(dict(host=os.environ["LAB_SERVER_NAME"], users=users, admins=admins,
-                      lab_hub_job_name=settings["slurm"]["job_name"])))
-PYCONF
 
 portal_dir=/etc/lab-server/portal
 launcher=$portal_dir/run-slurm-web
@@ -189,7 +145,7 @@ fi
 if [[ ! -f $LAB_SERVER_TLS_KEY || ! -f $LAB_SERVER_TLS_CERT ]]; then
   [[ ! -e $LAB_SERVER_TLS_KEY && ! -L $LAB_SERVER_TLS_KEY && ! -e $LAB_SERVER_TLS_CERT && ! -L $LAB_SERVER_TLS_CERT ]] ||
     die "Incomplete certificate/key pair. Restore the missing file first."
-  ask "内部テスト用の自己署名証明書を作成しますか？（yes/no）" no
+  read -r -p "内部テスト用の自己署名証明書を作成しますか？（yes/no）[no]: " || die "Certificate confirmation required."
   [[ $REPLY == yes ]] || die "Provide the certificate and key before enabling HTTPS."
   san=DNS:$LAB_SERVER_NAME
   if [[ $LAB_SERVER_NAME =~ ^[0-9.]+$ ]]; then san=IP:$LAB_SERVER_NAME; fi
@@ -209,12 +165,10 @@ save_file() {
 }
 # Record only our installed candidate hashes. Site-owned changes require a merge.
 put() {
-  local src=$1 dest=$2 mode=$3 group=${4:-root}
+  local src=$1 dest=$2 mode=$3
   if [[ -e $dest || -L $dest ]]; then
     if [[ ! -L $dest ]] && cmp -s "$src" "$dest"; then return; fi
-    if [[ $dest == "$status_snippet" ]] && cmp -s "$dest" "$maintenance"; then :
-    elif [[ $dest == "$web_map" && ! -s $dest ]] && cmp -s "$status_snippet" "$maintenance"; then :
-    elif ! managed_file "$dest"; then
+    if ! managed_file "$dest" && ! legacy_ingress "$dest"; then
       # Keep configuration diffs (possibly containing site secrets) private.
       diff -u -- "$dest" "$src" > "$backup/conflict.diff" || :
       die "Preserved customized $dest. Review $src against it and merge before retrying."
@@ -224,7 +178,7 @@ put() {
   [[ -d $(dirname "$dest") ]] || install -d -m0755 "$(dirname "$dest")"
   local temp
   temp=$(mktemp "$(dirname "$dest")/.lab-web.XXXXXXXX")
-  install -m "$mode" -o root -g "$group" -- "$src" "$temp"
+  install -m "$mode" -o root -g root -- "$src" "$temp"
   mv -Tf -- "$temp" "$dest"
 }
 
@@ -236,9 +190,6 @@ restoring=0
 # Only a previous native deployment can be restarted safely on this host.
 native_before=0
 if [[ -f $site && $(tail -n 1 "$site") == pam-native-v3 ]]; then native_before=1; fi
-status_snippet=/etc/nginx/lab-server.d/status.conf
-web_map=/etc/nginx/conf.d/lab-slurm-web.conf
-maintenance="$root/nginx/status-maintenance.conf"
 restore() {
   local result=$? unit was_active was_enabled dest ingress_closed=1 nginx_action=reload-or-restart
   trap - EXIT
@@ -344,18 +295,10 @@ for key in jwt session; do
   [[ -f $file && ! -L $file && -s $file && $(stat -c '%u:%G:%a' "$file") == 0:slurm-web:440 ]] ||
     die "Review the private Slurm-web key and permissions at $file"
 done
-if [[ -f $web_map && ! -s $web_map ]] && cmp -s "$maintenance" "$status_snippet"; then
-  save_file "$web_map"
-  install -m0644 "$work/lab-slurm-web.conf" "$web_map"
-fi
-if [[ -f $status_snippet && ! -L $status_snippet ]] && legacy_status "$status_snippet"; then
-  save_file "$status_snippet"
-  install -m0644 "$work/status.conf" "$status_snippet"
-fi
-for spec in "$work/lab-slurm-web.conf:$web_map" "$work/status.conf:$status_snippet"; do
-  put "${spec%:*}" "${spec#*:}" 0644
-  managed+=("${spec#*:}")
-done
+# Check the empty maintenance map before replacing the maintenance snippet.
+put "$work/lab-slurm-web.conf" "$web_map" 0644
+put "$work/status.conf" "$status_snippet" 0644
+managed+=("$web_map" "$status_snippet")
 for dir in /etc/lab-server "$portal_dir"; do
   if [[ -e $dir || -L $dir ]]; then
     [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 && -z $(find "$dir" -maxdepth 0 -perm /022 -print) ]] || die "Unsafe portal directory: $dir"
@@ -369,10 +312,11 @@ for file in /etc/lab-server/portal.json /etc/pam.d/lab-slurm-web; do
     [[ -f $file && ! -L $file && $(stat -c %u "$file") == 0 && -z $(find "$file" -perm /022 -print) ]] || die "Unsafe portal file: $file"
   fi
 done
-for spec in "$root/slurm-web/agent_wsgi.py:$portal_dir/agent_wsgi.py" \
-            "$root/slurm-web/portal.py:$portal_dir/portal.py" "$root/slurm-web/portal.html:$portal_dir/portal.html" \
-            "$root/config/slurm_actions.py:$portal_dir/slurm_actions.py" "$root/config/job_control.html:$portal_dir/job_control.html" \
-            "$root/slurm-web/portal.pam:/etc/pam.d/lab-slurm-web" "$work/portal.json:/etc/lab-server/portal.json"; do
+for name in agent_wsgi.py portal.py portal.html slurm_actions.py job_control.html; do
+  put "$root/slurm-web/$name" "$portal_dir/$name" 0644
+  managed+=("$portal_dir/$name")
+done
+for spec in "$root/slurm-web/portal.pam:/etc/pam.d/lab-slurm-web" "$work/portal.json:/etc/lab-server/portal.json"; do
   put "${spec%:*}" "${spec#*:}" 0644
   managed+=("${spec#*:}")
 done

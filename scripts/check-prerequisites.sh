@@ -21,7 +21,7 @@ done
 
 case ${1:-} in
     platform) ;;
-    client|slurm)
+    slurm|web)
         # Slurm commands may require a live configuration even for -V.
         for package in slurm-smd{,-client,-slurmd,-slurmctld,-slurmdbd,-slurmrestd}; do
             version=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || :)
@@ -31,6 +31,22 @@ case ${1:-} in
         if [[ $1 == slurm ]]; then
             required munge mariadb-server
             [[ -x /usr/bin/mail ]] || fail "Install bsd-mailx before configuring Slurm."
+        else
+            for package in python3-slurm-web slurm-web-agent slurm-web-gateway; do
+                installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || :)
+                [[ $installed == "installed 8.0.0-1.ubuntu2604" ]] ||
+                  fail "Require Rackslab $package 8.0.0-1.ubuntu2604, found ${installed:-missing}."
+            done
+            required sysstat nginx curl openssl gunicorn python3-pamela python3-tornado python3-jwt
+            [[ -x /usr/bin/gunicorn && -x /usr/bin/slurm-web && -r /usr/share/slurm-web/wsgi/gateway/slurm-web-gateway.py ]] ||
+                fail "Missing Gunicorn or Rackslab executables or gateway WSGI module."
+            /usr/bin/python3 -IB -c 'import gunicorn, jwt, pamela, tornado, slurmweb.apps.agent, slurmweb.apps.gateway'
+            case $(getent passwd slurm-web | cut -d: -f7) in
+                */nologin|*/false) ;;
+                *) fail "Require the non-interactive slurm-web package account." ;;
+            esac
+            [[ $(id -u slurm-web) != 0 && $(id -gn slurm-web) == slurm-web ]] ||
+                fail "Review the slurm-web account and primary group."
         fi ;;
     hub)
         for cmd in curl node configurable-http-proxy sudo; do
@@ -73,5 +89,5 @@ PY
             required postfix bsd-mailx ca-certificates
             if [[ ${SMTP_SASL:-no} == yes ]]; then required libsasl2-modules; fi
         fi ;;
-    *) fail "Usage: $0 {platform|client|slurm|hub|access}" ;;
+    *) fail "Usage: $0 {platform|slurm|web|hub|access}" ;;
 esac

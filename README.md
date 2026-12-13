@@ -33,21 +33,23 @@ cd ../lab-server-2404
 | BatchSpawner | 1.3.0 | `requirements.txt` で固定 |
 | configurable-http-proxy | 4.6.3 | npm でグローバル導入（`@4.6.3`） |
 
-新版は Slurm 26.11.0 と Slurm-web `8.0.0-1.ubuntu2604` を前提としています。これ以外の版を使う場合は、アップグレード前に `scripts/check-prerequisites.sh` と `scripts/setup-web.sh` の版検査、REST データ形式、`slurm-web/lab-ui.patch`、および権限確認を検証し、適合版を用意してください。Ubuntu 26.04 で同一版 `26.11.0-1` の deb パッケージを入れ替える際は、`apt` に同一版の再インストール指定が必要です。新規構築用のコマンドを移行作業中にそのまま流用しないでください。あわせて、`/opt/slurm/22.05.2/bin` や `/usr/local/bin` にある旧 Slurm のコマンドが `PATH` で優先されていないか、古い `SLURM_CONF` の指定がないか確認してください。
+別の版へ移行するときは、事前に `scripts/check-prerequisites.sh` の版検査、REST データ形式、`slurm-web/lab-ui.patch` と権限設定を確認してください。Ubuntu 26.04 用に同じ版の deb を再ビルドした場合は `apt` で再インストールを指定します。旧 Slurm が `PATH` で優先されていないか、`SLURM_CONF` が古い設定を指していないかも確認してください。
 
 ## 運用作業の使い分け
 
-Nginx は HTTPS 443 で JupyterHub の入口と `/status/` の両方を担当します。`/status/` は `lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継し、旧 URL の `/hub/status/` は同一ホストの `/status/` へ転送します。
+| 作業 | 手順 |
+| --- | --- |
+| 初回導入 | 下記の手順で必要なソフトウェアを用意してから `./setup.sh` を実行 |
+| 設定変更・利用者登録・コード更新 | 作業コピーで `./setup.sh` を実行 |
+| OS パッケージ・Python 仮想環境の更新 | 保守時間を確保し、管理者が個別に更新した後で `./setup.sh` を実行 |
+| Hub のログ確認 | `sudo journalctl -fu jupyterhub` |
+| Hub の停止・再起動 | `sudo systemctl stop jupyterhub` または `sudo systemctl restart jupyterhub` |
 
-**同一オリジン運用に関する注意** JupyterHub と併用している間は HTTPS 443 で同一オリジンとなるため、Hub 側のノートブックや拡張機能からダッシュボードのセッションへ影響するリスクがあります。信頼できる少人数の利用を前提とし、管理者はノートブック操作と分けた別ブラウザプロファイルでの利用を推奨します。ジョブの取消や改名などの変更操作は操作者自身のパスワードによる PAM 再認証で保護されますが、閲覧系セッション自体は再認証の対象外である点に留意してください。
+Nginx は HTTPS 443 で JupyterHub と Slurm-web（`/status/`）を公開します。管理者は、利用者のノートブックから管理者の閲覧セッションにアクセスされるリスクを避けるため、ダッシュボード専用のブラウザプロファイルを使ってください。
 
-**既存 TLS 証明書と VPN ACL** 既存の `/etc/lab-server/web.conf` や Nginx 設定の証明書・秘密鍵を維持します。既存の `/etc/nginx/lab-status-vpn-allow.conf` や Hub 側の制限的な `allow`/`deny` 設定がある場合はそのまま利用します。外部ネットワーク側の制限を使う場合は、HTTPS 443 が大学 VPN のみに制限されていることを別途確認したうえで、`/etc/lab-server/setup.conf` に `PORTAL_VPN_443_CONFIRMED=yes`（既定 `no`）を設定してください。旧設定キー `PORTAL_VPN_8443_CONFIRMED` は無視されるため、移行時は 443 の制限を確認して新キーへ切り替えます（Nginx 側に既存 ACL がある場合は設定不要です）。
+**公開前に 443 の接続元制限を確認してください。** 既存の Nginx のアクセス制限を引き継ぎます。外部ファイアウォールで大学 VPN に限定している場合のみ `PORTAL_VPN_443_CONFIRMED=yes` を指定できます。旧 8443 の確認設定は引き継ぎません。[TLS 証明書と接続元制限の詳細](docs/dashboard.md#構成と-nginx-の役割)
 
-`./setup.sh` は設定とサービスの反映だけを行います。OS パッケージや Python 仮想環境の更新は行いません。作業内容によって手順が異なります。
-
-- **初回導入**　リポジトリ取得後、OS パッケージ・Slurm・Slurm-web・JupyterHub（任意）を管理者が事前準備してから `./setup.sh` を実行します。
-- **日常更新**　設定変更やユーザー追加、このリポジトリのコード更新を反映します。作業コピーで `./setup.sh` を実行するだけです。
-- **ソフトウェアの版変更**　Slurm、Slurm-web、Python、JupyterHub の版を上げる作業です。保守時間を確保し、各ソフトウェアを個別に更新または再構築してから `./setup.sh` を実行します。
+HTTPS の設定は `MANAGE_WEB=yes` で `./setup.sh` を実行して反映します。旧版の `setup-nginx-https.sh` と `bind-lan-http.sh` がサーバーに残っていても実行しないでください。旧 Hub 内のジョブ操作画面を使っている場合は、Hub 更新時に Web も有効にして `/status/` へ移行してください。
 
 ## 事前準備の手順
 
