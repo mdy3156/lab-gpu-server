@@ -37,7 +37,7 @@ class HubTests(unittest.TestCase):
         config = load_config()
         self.assertIs(config.JupyterHub.spawner_class, SlurmSpawner)
         spawner = SlurmSpawner(config=config, req_username="student",
-                               req_homedir="/home/student", req_keepvars="USER,HOME")
+                               req_homedir="/home/student", req_keepvars="USER,HOME,JUPYTERHUB_API_TOKEN")
         self.assertEqual(spawner.options_form.count("<option "), 3)
         self.assertEqual(spawner.args, [])
         for count in (1, 2, 3):
@@ -47,8 +47,13 @@ class HubTests(unittest.TestCase):
             with patch.object(spawner, "run_command", return_value="11") as submit, \
                     patch.object(spawner, "get_env", return_value={}):
                 asyncio.run(spawner.submit_batch_script())
-            self.assertEqual(submit.call_args.args, ("sudo -E -u student sbatch --parsable",))
+            self.assertEqual(submit.call_args.args, (
+                "/usr/bin/sudo -n -u student --preserve-env=USER,HOME,JUPYTERHUB_API_TOKEN "
+                "-- /usr/bin/sbatch --parsable",
+            ))
             script = submit.call_args.kwargs["input"]
+            self.assertIn("#SBATCH --get-user-env\n", script)
+            self.assertIn("#SBATCH --export=USER,HOME,JUPYTERHUB_API_TOKEN\n", script)
             for line in (f"--cpus-per-task={12 * count}", f"--mem={32 * count}G",
                          f"--gres=gpu:{count}", "--qos=normal", "--chdir=/home/student"):
                 self.assertIn(f"#SBATCH {line}\n", script)

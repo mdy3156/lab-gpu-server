@@ -74,6 +74,9 @@ c.Spawner.start_timeout = hub["start_timeout"]
 c.Spawner.http_timeout = hub["http_timeout"]
 c.Spawner.cmd = [str(BASE_DIR / "venv/bin/jupyterhub-singleuser")]
 c.SlurmSpawner.batchspawner_singleuser_cmd = str(BASE_DIR / "venv/bin/batchspawner-singleuser")
+# Ubuntu's sudo-rs ignores -E. Preserve the single-user environment only for submission.
+c.SlurmSpawner.exec_prefix = "/usr/bin/sudo -n -u {username}"
+c.SlurmSpawner.batch_submit_cmd = "--preserve-env={keepvars} -- /usr/bin/sbatch --parsable"
 
 idle_timeout = integer(hub, "idle_timeout_seconds", 0)
 if idle_timeout:
@@ -132,7 +135,7 @@ directives = [
     )
 ]
 if slurm["get_user_env"]:
-    directives.append("#SBATCH --get-user-env=L")
+    directives.append("#SBATCH --get-user-env")
 
 job_environment = {
     "LAB_SERVER_PATH_PREFIX": ":".join(runtime["path_entries"]),
