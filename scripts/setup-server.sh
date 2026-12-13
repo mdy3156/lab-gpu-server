@@ -91,14 +91,15 @@ while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in ''|'#'*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_8443_CONFIRMED|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_443_CONFIRMED|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    PORTAL_VPN_8443_CONFIRMED) echo "Obsolete $key ignored. Verify port 443 separately (docs/dashboard.md)." >&2; continue ;;
     SLURM_PACKAGE_DIR) echo "Ignoring obsolete SLURM_PACKAGE_DIR in $site." >&2; continue ;;
     *) fail "$site の不明な項目: $key" ;;
   esac
   [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
   export "$key=${line#*=}"
 done < "$site"
-for key in MANAGE_HUB MANAGE_WEB PORTAL_VPN_8443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
+for key in MANAGE_HUB MANAGE_WEB PORTAL_VPN_443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
 

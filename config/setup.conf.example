@@ -7,9 +7,9 @@ MANAGE_WEB=yes
 PORTAL_USERS=
 # Additional portal administrators. Unset inherits the existing admin_users list.
 # PORTAL_ADMINS=
-# Set yes only after verifying that the external firewall restricts HTTPS 8443
+# Set yes only after verifying that the external firewall restricts HTTPS 443
 # to the university VPN. Unnecessary when Nginx already enforces that ACL.
-PORTAL_VPN_8443_CONFIRMED=no
+PORTAL_VPN_443_CONFIRMED=no
 SLURM_USERS=
 SSH_USERS=
 ENABLE_SSH=no

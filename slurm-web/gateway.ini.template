@@ -5,7 +5,7 @@ session_key=/run/credentials/lab-slurm-web-gateway.service/session.key
 key=/run/credentials/lab-slurm-web-gateway.service/jwt.key
 
 [ui]
-host=https://__LAB_SERVER_NAME__:8443/status
+host=https://__LAB_SERVER_NAME__/status
 path=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v1
 
 [agents]

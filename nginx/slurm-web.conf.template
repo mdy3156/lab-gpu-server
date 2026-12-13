@@ -18,17 +18,8 @@ geo $lab_status_denied {
 __LAB_STATUS_ACL__
 }
 
-server {
-    listen 8443 ssl;
-    listen [::]:8443 ssl;
-    server_name __LAB_SERVER_NAME__;
-    ssl_certificate __LAB_SERVER_TLS_CERT__;
-    ssl_certificate_key __LAB_SERVER_TLS_KEY__;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    if ($host != __LAB_SERVER_NAME__) { return 421; }
-    add_header X-Frame-Options DENY always;
-    add_header Cross-Origin-Resource-Policy same-origin always;
-    deny all; # __LAB_HUB_NETWORK_ACL__
-    location / { return 404; }
-__LAB_STATUS_LOCATIONS__
+# Only the local setup probe needs to identify the loaded Nginx configuration.
+geo $lab_status_revision {
+    default "";
+    127.0.0.1 __LAB_STATUS_REVISION__;
 }

@@ -84,7 +84,7 @@ fi
 echo "HTTPS: $LAB_SERVER_NAME  証明書: $LAB_SERVER_TLS_CERT  秘密鍵: $LAB_SERVER_TLS_KEY"
 LAB_SERVER_NAME=${LAB_SERVER_NAME,,}
 export LAB_SERVER_NAME LAB_SERVER_TLS_CERT LAB_SERVER_TLS_KEY
-portal_origin=https://$LAB_SERVER_NAME:8443
+portal_origin=https://$LAB_SERVER_NAME
 bash "$root/scripts/stage-slurm-web.sh" "$work"
 ui=$(sed -n 's/^path=//p' "$work/gateway.ini")
 if [[ ! -d $ui/assets || ! -s $ui/index.html ]] ||
@@ -108,13 +108,15 @@ for extra in /etc/nginx/lab-server.d/*.conf; do
   [[ ! -e $extra && ! -L $extra || $extra == /etc/nginx/lab-server.d/status.conf ]] ||
     die "Preserved custom Hub snippet $extra. Merge its access restrictions into the Hub and dashboard site ACL before retrying."
 done
-nginx -T >"$work/nginx-before.conf" 2>"$backup/nginx-before.log" ||
-  die "Existing Nginx configuration must pass nginx -t before enabling port 8443."
+nginx -t 2>"$backup/nginx-before.log" ||
+  die "Existing Nginx configuration must pass nginx -t before sharing HTTPS 443."
 if grep -Fq 'conflicting server name' "$backup/nginx-before.log"; then
-  die "Resolve existing conflicting Nginx server names before enabling port 8443."
+  die "Resolve existing conflicting Nginx server names before sharing HTTPS 443."
 fi
-python3 "$root/scripts/render-slurm-web-origin.py" "$hub" "$work/hub.conf" "$work/lab-slurm-web.conf" \
-  "$work/nginx-before.conf" /etc/nginx/conf.d/lab-slurm-web.conf
+python3 "$root/scripts/render-slurm-web-origin.py" "$hub" "$work/hub.conf" "$work/status.conf"
+# Old workers can also return a login redirect or an ACL denial after SIGHUP.
+revision=$(cat "$work"/{hub,status,lab-slurm-web}.conf | sha256sum | cut -d' ' -f1)
+sed -i "s/__LAB_STATUS_REVISION__/$revision/" "$work/lab-slurm-web.conf"
 
 status_snippet=/etc/nginx/lab-server.d/status.conf
 web_map=/etc/nginx/conf.d/lab-slurm-web.conf
@@ -132,13 +134,13 @@ check_merge() {
   local candidate=$1 installed=$2
   [[ -e $installed || -L $installed ]] || return 0
   [[ ! -L $installed && -f $installed ]] ||
-    die "Preserved non-regular $installed. Merge the dedicated port 8443 configuration manually."
+    die "Preserved non-regular $installed. Merge the HTTPS 443 configuration manually."
   cmp -s "$candidate" "$installed" && return 0
   if managed_file "$installed"; then return 0; fi
   if [[ $installed == "$status_snippet" ]] && legacy_status "$installed"; then return 0; fi
   if [[ $installed == "$web_map" && ! -s $installed ]] &&
       cmp -s "$root/nginx/status-maintenance.conf" "$status_snippet"; then return 0; fi
-  die "Preserved customized $installed. Review the port 8443 dashboard template and merge its ACL separately before retrying."
+  die "Preserved customized $installed. Review the HTTPS 443 dashboard template and merge its ACL separately before retrying."
 }
 check_merge "$work/status.conf" "$status_snippet"
 check_merge "$work/lab-slurm-web.conf" "$web_map"
@@ -155,7 +157,7 @@ if type(hub["allow_all"]) is not bool:
 users = os.getenv("PORTAL_USERS", "").split() or None
 if users is None and (hub["authenticator_class"] not in ("pam", "jupyterhub.auth.PAMAuthenticator") or not hub["allow_all"]):
     sys.exit("Set PORTAL_USERS in setup.conf before migrating a restricted or customized Hub login policy.")
-print(json.dumps(dict(host=os.environ["LAB_SERVER_NAME"] + ":8443", users=users, admins=admins,
+print(json.dumps(dict(host=os.environ["LAB_SERVER_NAME"], users=users, admins=admins,
                       lab_hub_job_name=settings["slurm"]["job_name"])))
 PYCONF
 
@@ -439,7 +441,7 @@ systemctl start lab-status.service
 test -s /run/lab-status/resources/index.html || die "Status collector produced no resource snapshot."
 systemctl enable nginx
 systemctl reload-or-restart nginx
-# A reload can return before new workers serve 443. The dashboard redirect
+# A reload can return before new workers serve 443. The dashboard response
 # alone is identical in both modes and cannot confirm the Hub was detached.
 hub_route_ready() {
   local code
@@ -456,14 +458,13 @@ hub_route_ready() {
 # A successful TLS handshake and access control are required before declaring success.
 for attempt in {1..10}; do
   if status=$(curl --noproxy '*' -sS --max-time 4 --cacert "$LAB_SERVER_TLS_CERT" \
-      --resolve "$LAB_SERVER_NAME:8443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code}' "$portal_origin/status/api/clusters") &&
-     [[ $status == 302 || $status == 403 ]] && grep -iq '^X-Lab-Dashboard: Slurm-web[[:space:]]*$' "$work/response.headers" &&
-     redirect=$(curl --noproxy '*' -fsS --max-time 4 --cacert "$LAB_SERVER_TLS_CERT" \
-       --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -o /dev/null -w '%{redirect_url}' "https://$LAB_SERVER_NAME/status/api/clusters") &&
-     [[ $redirect == "$portal_origin/status/api/clusters" ]] && hub_route_ready; then
+      --resolve "$LAB_SERVER_NAME:443:127.0.0.1" -D "$work/response.headers" -o /dev/null -w '%{http_code} %{redirect_url}' "$portal_origin/status/api/clusters") &&
+     [[ $status == "302 $portal_origin/status/auth/login" || $status == "403 " ]] &&
+     grep -iq '^X-Lab-Dashboard: Slurm-web[[:space:]]*$' "$work/response.headers" &&
+     grep -iq "^X-Lab-Revision: ${revision}[[:space:]]*$" "$work/response.headers" && hub_route_ready; then
     break
   fi
-  (( attempt < 10 )) || die "Expected the protected Slurm-web route on HTTPS 8443 and the legacy redirect on 443; received ${status:-none}. Check $hub and its includes."
+  (( attempt < 10 )) || die "Expected the protected Slurm-web route on HTTPS 443; received ${status:-none}. Check $hub and its includes."
   sleep 0.5
 done
 save_file "$site"; save_file "$hashes"

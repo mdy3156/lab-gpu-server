@@ -46,13 +46,14 @@ install -d -m0700 /root/backups
 mkdir -p /mock /opt/lab-server
 cp -a --no-preserve=ownership /src/{scripts,systemd} /opt/lab-server/
 export PATH=/mock:$PATH
-export PORTAL_ADMINS=configuredadmin PORTAL_VPN_8443_CONFIRMED=yes
+export PORTAL_ADMINS=configuredadmin PORTAL_VPN_443_CONFIRMED=yes
 # Inject only the Nginx failures under test. PID 1 manages all services.
 cat > /mock/systemctl <<'MOCK'
 #!/bin/bash
 if [[ $2 == nginx || $2 == nginx.service ]]; then
     if [[ $1 == restart && ${FIXTURE_FAIL_NGINX_RESTART:-} == yes ]]; then exit 1; fi
     if [[ $1 == reload-or-restart && ${FIXTURE_FAIL_NGINX_RELOAD:-} == yes ]]; then exit 1; fi
+    if [[ $1 == reload-or-restart && ${FIXTURE_SKIP_NGINX_RELOAD:-} == yes ]]; then exit 0; fi
 fi
 exec /usr/bin/systemctl "$@"
 MOCK
@@ -132,12 +133,12 @@ done
 [[ $("${tls[@]}" https://localhost:8443/status/hardware/) == 'legacy unscoped jobs' ]]
 cat >/mock/curl <<'MOCK_CURL'
 #!/bin/bash
-if [[ ${FIXTURE_FAIL_8443_PROBE:-} == yes && ${!#} == https://localhost:8443/status/api/clusters ]]; then exit 7; fi
+if [[ ${FIXTURE_FAIL_443_PROBE:-} == yes && ${!#} == https://localhost/status/api/clusters ]]; then exit 7; fi
 exec /usr/bin/curl "$@"
 MOCK_CURL
 chmod +x /mock/curl
-if FIXTURE_FAIL_8443_PROBE=yes "${setup[@]}" </dev/null >/root/pre-scoped-failure.log 2>&1; then exit 1; fi
-grep -Fq 'Expected the protected Slurm-web route on HTTPS 8443' /root/pre-scoped-failure.log
+if FIXTURE_FAIL_443_PROBE=yes "${setup[@]}" </dev/null >/root/pre-scoped-failure.log 2>&1; then exit 1; fi
+grep -Fq 'Expected the protected Slurm-web route on HTTPS 443' /root/pre-scoped-failure.log
 grep -Fq 'Legacy dashboard access is closed' /root/pre-scoped-failure.log
 for _ in {1..30}; do
     [[ $("${tls[@]}" -o /dev/null -w '%{http_code}' https://localhost/status/) != 503 ]] || break
@@ -193,7 +194,10 @@ for port in 443 8443; do
     [[ $result == 000 ]]
 done
 echo 'Pre-scoped rollback stopped both listeners when the maintenance restart failed'
-# Retry from maintenance with the preinstalled native packages.
+# Upgrade a live managed listener and verify 8443 is retired on success.
+install -m0644 /root/fixture-legacy-vhost /etc/nginx/conf.d/lab-slurm-web.conf
+systemctl start nginx
+[[ $("${tls[@]}" https://localhost:8443/status/hardware/) == 'legacy unscoped jobs' ]]
 "${setup[@]}" </dev/null
 grep -Fxq pam-native-v3 /etc/lab-server/web.conf
 test ! -e "$launcher"
@@ -208,10 +212,16 @@ runuser -u www-data -- curl -fsS --unix-socket /run/lab-slurm-web/gateway.sock h
 sha256sum -c /root/existing-tls
 scontrol -V
 tls=(curl -sS --cacert /etc/ssl/certs/lab.crt)
-hub_origin=https://localhost
-origin=https://localhost:8443
+origin=https://localhost
 base=$origin/status
-[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' https://localhost/hub/status/hardware/) == "$base/hardware/" ]]
+if "${tls[@]}" --max-time 2 -o /dev/null "$origin:8443/status/" 2>/dev/null; then
+    exit 1
+else
+    [[ $? == 7 ]]  # Require a connection failure.
+fi
+for suffix in / '/hardware/?view=gpu&node=one'; do
+    [[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$origin/hub/status$suffix") == "$base$suffix" ]]
+done
 for path in / /api/clusters /hardware/; do
     [[ $("${tls[@]}" -u old:fixturepass -o /dev/null -w '%{redirect_url}' "$base$path") == "$base/auth/login" ]]
 done
@@ -220,19 +230,13 @@ xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
 "${tls[@]}" -b /root/jar -c /root/jar --data-urlencode "_xsrf=$xsrf" -H "Origin: $origin" --data username=student --data password=fixturepass \
     $base/auth/login >/dev/null
 webcurl=("${tls[@]}" -f -b /root/jar)
-for path in /status /status/api/clusters /hub/status/hardware/; do
-    target=$path
-    [[ $path != /status ]] || target=/status/
-    [[ $path != /hub/status/* ]] || target=${path#/hub}
-    [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{redirect_url}' "$hub_origin$path") == "$origin$target" ]]
-done
-for path in /hub/health /hub/user/student /user/student/tree /_lab_status_session; do
-    [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$origin$path") == 404 ]]
-done
+[[ $("${webcurl[@]}" -o /dev/null -w '%{redirect_url}' "$base") == "$base/" ]]
+[[ $("${webcurl[@]}" -o /dev/null -w '%{http_code}' "$base/") == 200 ]]
+[[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$origin/_lab_status_session") == 404 ]]
 [[ $("${tls[@]}" -H 'Host: unconfigured.example.test' -o /dev/null -w '%{http_code}' "$base/") == 421 ]]
-"${webcurl[@]}" -H "Origin: $hub_origin" -D /root/cors-headers -o /dev/null "$base/api/clusters"
-! grep -qi '^Access-Control-Allow-' /root/cors-headers
-[[ $("${tls[@]}" -b /root/jar -H "Origin: $hub_origin" -X OPTIONS -o /dev/null -w '%{http_code}' "$base/api/clusters") == 405 ]]
+"${webcurl[@]}" -H "Origin: $origin:8443" -D /root/cors-headers -o /dev/null "$base/api/clusters"
+if grep -qi '^Access-Control-Allow-' /root/cors-headers; then exit 1; fi
+[[ $("${tls[@]}" -b /root/jar -H "Origin: $origin:8443" -X OPTIONS -o /dev/null -w '%{http_code}' "$base/api/clusters") == 405 ]]
 
 expect_status() {
     local code
@@ -244,7 +248,7 @@ expect_status() {
     echo "$1: expected $2, got $code" >&2
     return 1
 }
-"${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; c=json.load(sys.stdin); assert (c["API_SERVER"], c["VERSION"]) == ("https://localhost:8443/status", "8.0.0")'
+"${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; c=json.load(sys.stdin); assert (c["API_SERVER"], c["VERSION"]) == ("https://localhost/status", "8.0.0")'
 "${webcurl[@]}" "$base/lab-gpu-server/jobs" >/root/index
 grep -q 'href="/status/hardware/"' /root/index
 asset=$(sed -n 's/.*<script [^>]*src="\([^"]*\)".*/\1/p' /root/index)
@@ -261,15 +265,23 @@ done
 test ! -e /etc/nginx/lab-status-vpn-allow.conf
 sha256sum -c /root/installed
 sha256sum "$hub" /etc/nginx/{lab-server.d/status.conf,conf.d/lab-slurm-web.conf} >/root/preflight-config
-if PORTAL_VPN_8443_CONFIRMED=no bash /src/scripts/setup-web.sh --preflight >/root/preflight-no-vpn.log 2>&1; then exit 1; fi
-grep -Fq 'TCP 8443 requires' /root/preflight-no-vpn.log
+if env -u PORTAL_VPN_443_CONFIRMED PORTAL_VPN_8443_CONFIRMED=yes bash /src/scripts/setup-web.sh --preflight >/root/preflight-no-vpn.log 2>&1; then exit 1; fi
+grep -Fq 'TCP 443 requires' /root/preflight-no-vpn.log
 sha256sum -c /root/preflight-config
-if PORTAL_VPN_8443_CONFIRMED=no "${setup[@]}" </dev/null >/root/no-vpn.log 2>&1; then exit 1; fi
-grep -Fq 'TCP 8443 requires' /root/no-vpn.log
-printf 'server { listen 127.0.0.2:8443; }\n' >/etc/nginx/conf.d/conflicting-8443.conf
-if "${setup[@]}" </dev/null >/root/conflicting-listener.log 2>&1; then exit 1; fi
-grep -Fq 'TCP 8443 is already configured' /root/conflicting-listener.log
-rm /etc/nginx/conf.d/conflicting-8443.conf
+if PORTAL_VPN_443_CONFIRMED=no PORTAL_VPN_8443_CONFIRMED=yes "${setup[@]}" </dev/null >/root/no-vpn.log 2>&1; then exit 1; fi
+grep -Fq 'TCP 443 requires' /root/no-vpn.log
+# Another service may use the former dashboard port.
+echo 'server { listen 127.0.0.2:8443; return 200 "unrelated"; }' >/etc/nginx/conf.d/unrelated-8443.conf
+systemctl reload nginx
+[[ $(curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.2:8443/) == unrelated ]]
+"${setup[@]}" </dev/null
+[[ $(curl -fsS http://127.0.0.2:8443/) == unrelated ]]
+rm /etc/nginx/conf.d/unrelated-8443.conf
+# An unchanged 302 must not validate a reload that never took effect.
+echo 'allow 127.0.0.1/32;' >/etc/nginx/lab-status-vpn-allow.conf
+if FIXTURE_SKIP_NGINX_RELOAD=yes "${setup[@]}" </dev/null >/root/no-reload.log 2>&1; then exit 1; fi
+grep -Fq 'Expected the protected Slurm-web route on HTTPS 443' /root/no-reload.log
+sha256sum -c /root/preflight-config
 # The prior dashboard's extra allowlist remains cumulative with the shared HTTPS rules.
 echo 'allow 127.0.0.2/32;' >/etc/nginx/lab-status-vpn-allow.conf
 "${setup[@]}" </dev/null
@@ -280,9 +292,15 @@ printf '%s\n' 'allow 127.0.0.1/32;' 'allow ::1/128;' >/etc/nginx/lab-status-vpn-
 "${setup[@]}" </dev/null
 # A network rule attached to the Hub location also restricts its dashboard.
 cp "$hub" /root/hub-before-acl
+sed -i '/^    listen 443 /a\    allow 127.0.0.1;\n    deny all;' "$hub"
+"${setup[@]}" </dev/null
+sed -i 's/allow 127.0.0.1;/allow 127.0.0.2;/' "$hub"
+systemctl reload nginx
+expect_status "$base/api/clusters" 403
+cp /root/hub-before-acl "$hub"
 sed -i '/^    location \/ {/a\        allow 127.0.0.2;\n        deny all;' "$hub"
 printf 'yes\n' | "${setup[@]}"
-expect_status "$hub_origin/hub/health" 403
+expect_status "$origin/hub/health" 403
 for path in /status/ /status/auth/login /status/manage/1 /status/api/clusters /status/hardware/; do
     expect_status "$origin$path" 403
 done
@@ -298,11 +316,12 @@ echo 'fixture Hub' >/root/upstream/hub/health
 python3 -m http.server --bind 127.0.0.1 --directory /root/upstream 8000 >/root/upstream.log 2>&1 &
 upstream=$!
 MANAGE_HUB=no "${setup[@]}" </dev/null
-expect_status "$hub_origin/hub/health" 404
-[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$hub_origin/status/") == "$base/" ]]
+expect_status "$origin/hub/health" 404
+[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$base/") == "$base/auth/login" ]]
 "${setup[@]}" </dev/null
-expect_status "$hub_origin/hub/health" 200
-[[ $("${tls[@]}" -f "$hub_origin/hub/health") == 'fixture Hub' ]]
+expect_status "$origin/hub/health" 200
+[[ $("${tls[@]}" -f "$origin/hub/health") == 'fixture Hub' ]]
+[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$base/") == "$base/auth/login" ]]
 # Same Hub, with a different upstream address spelling.
 LAB_SETUP_HUB_HEALTH_URL=http://localhost:8000/hub/health "${setup[@]}" </dev/null
 grep -Fq 'proxy_pass http://localhost:8000;' /etc/nginx/conf.d/lab-server-jupyterhub.conf
@@ -325,11 +344,11 @@ echo '# site policy' >> /etc/slurm-web/policy.ini
 if "${setup[@]}" </dev/null; then exit 1; fi
 grep -Fxq '# site policy' /etc/slurm-web/policy.ini
 sed -i '$d' /etc/slurm-web/policy.ini
-if FIXTURE_FAIL_8443_PROBE=yes "${setup[@]}" </dev/null >/root/scoped-failure.log 2>&1; then exit 1; fi
-grep -Fq 'Expected the protected Slurm-web route on HTTPS 8443' /root/scoped-failure.log
+if FIXTURE_FAIL_443_PROBE=yes "${setup[@]}" </dev/null >/root/scoped-failure.log 2>&1; then exit 1; fi
+grep -Fq 'Expected the protected Slurm-web route on HTTPS 443' /root/scoped-failure.log
 sha256sum -c /root/stable
 grep -q '^map ' /etc/nginx/conf.d/lab-slurm-web.conf
-grep -q 'listen 8443 ssl;' /etc/nginx/conf.d/lab-slurm-web.conf
+if grep -Eq 'listen .*8443' /etc/nginx/conf.d/lab-slurm-web.conf; then exit 1; fi
 systemctl is-active --quiet lab-slurm-web-gateway.service
 # Updating the service can expire sessions. Log in again before testing logout.
 "${tls[@]}" --retry 8 --retry-all-errors --retry-delay 1 --max-time 3 -fc /root/jar "$base/auth/login" >/dev/null
@@ -339,7 +358,7 @@ xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
 "${webcurl[@]}" -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" "$base/auth/logout" >/dev/null
 [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$base/hardware/") == 302 ]]
 # Run the public entry point with an independently maintained cluster and no Hub.
-printf '%s\n' MANAGE_HUB=no MANAGE_WEB=yes MANAGE_SLURM=no PORTAL_ADMINS=configuredadmin PORTAL_VPN_8443_CONFIRMED=yes >/etc/lab-server/setup.conf
+printf '%s\n' MANAGE_HUB=no MANAGE_WEB=yes MANAGE_SLURM=no PORTAL_ADMINS=configuredadmin PORTAL_VPN_443_CONFIRMED=yes >/etc/lab-server/setup.conf
 chmod 0600 /etc/lab-server/setup.conf
 unit=/etc/systemd/system/lab-slurm-web-agent.service
 before=$(systemctl show -p MainPID --value lab-slurm-web-agent)
@@ -351,7 +370,7 @@ sed -i '$d' "$unit"
 for _ in 1 2; do
     printf 'y\n' | /src/setup.sh --local
     [[ $(curl --cacert /etc/ssl/certs/lab.crt -sS -o /dev/null -w '%{http_code}' https://localhost/hub/health) == 404 ]]
-    [[ $(curl --cacert /etc/ssl/certs/lab.crt -sS -o /dev/null -w '%{redirect_url}' https://localhost/status/) == https://localhost:8443/status/ ]]
+    [[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$base/") == "$base/auth/login" ]]
 done
 sha256sum -c /root/installed
 sha256sum -c /root/existing-tls

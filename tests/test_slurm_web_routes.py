@@ -55,7 +55,7 @@ def status_site(tmp_path):
         Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
     hardware = tmp_path / "hardware.html"
-    snippets = (ROOT / "nginx/status.conf").read_text()
+    snippets = (ROOT / "nginx/status.conf").read_text().replace("deny all; # __LAB_HUB_NETWORK_ACL__", "allow all;")
     for target, path in {
         "/run/lab-portal/auth.sock": tmp_path / "portal.sock",
         "/run/lab-slurm-web/gateway.sock": tmp_path / "gateway.sock",
@@ -63,7 +63,7 @@ def status_site(tmp_path):
     }.items():
         snippets = snippets.replace(target, str(path))
     conf = tmp_path / "nginx.conf"
-    maps = (ROOT / "nginx/slurm-web.conf.template").read_text().split("\nserver {", 1)[0].replace(
+    maps = (ROOT / "nginx/slurm-web.conf.template").read_text().replace(
         "__LAB_STATUS_ACL__", "default 0;"
     )
     conf.write_text(f"""
@@ -85,10 +85,10 @@ http {{
 """)
     process = subprocess.Popen([nginx, "-p", str(tmp_path), "-c", str(conf)])
     try:
-        def request(path, *, session=True, method="GET"):
+        def request(path, *, session=True, method="GET", host="lab.example"):
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
             try:
-                headers = {"Authorization": "Bearer browser-injected-admin"}
+                headers = {"Host": host, "Authorization": "Bearer browser-injected-admin"}
                 if session:
                     headers["Cookie"] = "lab_portal_session=student; unrelated=other"
                 connection.request(method, path, headers=headers)
@@ -116,6 +116,8 @@ http {{
 
 def test_only_reviewed_routes_and_server_bearer(status_site):
     request, _ = status_site
+    for path in ("/status/", "/status/hardware/", "/status/auth/login", "/status/manage/123"):
+        assert request(path, host="other.example")[0] == 421
     for path in (
         "/", "/config.json", "/assets/index-foo.js", "/logo/slurm-web_horizontal_dark.png",
         "/lab-gpu-server/jobs/past", "/api/clusters", "/api/agents/lab-gpu-server/stats",
@@ -129,7 +131,7 @@ def test_only_reviewed_routes_and_server_bearer(status_site):
         assert "Authorization" not in headers
         status, headers, _ = request(public, session=False)
         assert status == 302
-        assert headers["Location"] == "https://lab.example:8443/status/auth/login"
+        assert headers["Location"] == "https://lab.example/status/auth/login"
 
     for path in (
         "/api/anonymous", "/api/login", "/api/oidc/login", "/api/version", "/openapi.json",

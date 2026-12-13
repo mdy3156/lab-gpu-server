@@ -37,6 +37,12 @@ cd ../lab-server-2404
 
 ## 運用作業の使い分け
 
+Nginx は HTTPS 443 で JupyterHub の入口と `/status/` の両方を担当します。`/status/` は `lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継し、旧 URL の `/hub/status/` は同一ホストの `/status/` へ転送します。
+
+**同一オリジン運用に関する注意** JupyterHub と併用している間は HTTPS 443 で同一オリジンとなるため、Hub 側のノートブックや拡張機能からダッシュボードのセッションへ影響するリスクがあります。信頼できる少人数の利用を前提とし、管理者はノートブック操作と分けた別ブラウザプロファイルでの利用を推奨します。ジョブの取消や改名などの変更操作は操作者自身のパスワードによる PAM 再認証で保護されますが、閲覧系セッション自体は再認証の対象外である点に留意してください。
+
+**既存 TLS 証明書と VPN ACL** 既存の `/etc/lab-server/web.conf` や Nginx 設定の証明書・秘密鍵を維持します。既存の `/etc/nginx/lab-status-vpn-allow.conf` や Hub 側の制限的な `allow`/`deny` 設定がある場合はそのまま利用します。外部ネットワーク側の制限を使う場合は、HTTPS 443 が大学 VPN のみに制限されていることを別途確認したうえで、`/etc/lab-server/setup.conf` に `PORTAL_VPN_443_CONFIRMED=yes`（既定 `no`）を設定してください。旧設定キー `PORTAL_VPN_8443_CONFIRMED` は無視されるため、移行時は 443 の制限を確認して新キーへ切り替えます（Nginx 側に既存 ACL がある場合は設定不要です）。
+
 `./setup.sh` は設定とサービスの反映だけを行います。OS パッケージや Python 仮想環境の更新は行いません。作業内容によって手順が異なります。
 
 - **初回導入**　リポジトリ取得後、OS パッケージ・Slurm・Slurm-web・JupyterHub（任意）を管理者が事前準備してから `./setup.sh` を実行します。
@@ -105,10 +111,10 @@ sudoedit /etc/lab-server/setup.conf
 
 主な項目は次のとおりです。
 
-- `MANAGE_HUB=yes|no`　JupyterHub を管理するか指定します（既定 `yes`）。`no` でも `MANAGE_WEB=yes` なら Nginx の 443 番ポートは `/status/` への転送だけを動かし、それ以外のパスは 404 を返します。
+- `MANAGE_HUB=yes|no`（既定 `yes`） JupyterHub を管理しない場合は `no` を指定します。`MANAGE_HUB=no` かつ `MANAGE_WEB=yes` のときは HTTPS 443 に `/status/` と旧 `/hub/status/` からの転送だけを残し、`/hub/health` など他のパスには 404 を返します。
 - `MANAGE_SLURM=auto|yes|no`　`auto` は未構築時または `SLURM_USERS` 指定時に Slurm を構成します。`no` は既存 Slurm 26.11.0 と `normal` QoS を維持します。
 - `MANAGE_WEB=yes|no`　Slurm-web と独立ポータル（`lab-portal.service`、Linux PAM 認証）および Nginx の HTTPS 設定を管理します。
-- `PORTAL_USERS`・`PORTAL_ADMINS`・`PORTAL_VPN_8443_CONFIRMED`　ダッシュボードの閲覧許可ユーザー、管理者、外部ファイアウォールによる 8443 番ポートの VPN 制限確認を指定します。
+- `PORTAL_USERS`・`PORTAL_ADMINS`・`PORTAL_VPN_443_CONFIRMED`　ダッシュボードの閲覧許可ユーザー、管理者、外部ファイアウォールによる 443 番ポートの VPN 制限確認を指定します。
 - `LAB_SERVER_NAME`・`LAB_SERVER_TLS_CERT`・`LAB_SERVER_TLS_KEY`　空欄なら既存の Web 設定や Nginx vhost の値を再利用します。
 - `SLURM_USERS`・`SSH_USERS`・`ENABLE_SSH`　Slurm 登録ユーザー、SSH の UID 制限対象、`openssh-server` の有効化を指定します。
 - `SMTP_HOST`・`SMTP_PORT`・`SMTP_WRAPPER`・`SMTP_SASL`　大学確認済みの SMTP リレーを設定します（空欄なら変更しません）。`SMTP_SASL=yes` 時は root 所有・`0600` の `/etc/postfix/lab-sasl-passwd` を事前に用意します。
@@ -192,12 +198,12 @@ Ubuntu 26.04 (amd64) の検証環境で、Python 3.14・JupyterHub 6.2.0・Batch
 
 Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。本番環境での操作、OS 更新、物理 GPU、学内 VPN、メール配送は未検証です。
 
-Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26.11.0、Slurm-web 8.0.0 公式 deb、Gunicorn を使用し、GPU を模擬しました。一般ユーザーと管理者のジョブ・履歴表示、テストジョブの操作、保守画面への退避、設定復元と TLS 証明書の再利用、443 から 8443 への転送、Hub の有無による切替を確認しました。同じ環境で JupyterHub 6.2.0 を併用して `./setup.sh --local` を 2 回実行し、Hub ログイン画面の HTTP 200、PID の維持、dpkg の status ファイルと Rackslab の APT ソースのハッシュが変わらないことを確認しました。
+Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26.11.0、Slurm-web 8.0.0 公式 deb、Gunicorn を使用し、GPU を模擬しました。一般ユーザーと管理者のジョブ・履歴表示、テストジョブの操作、保守画面への退避、設定復元と TLS 証明書の再利用、443 での `/status/` の直接表示、Hub の有無による切替を確認しました。同じ環境で JupyterHub 6.2.0 を併用して `./setup.sh --local` を 2 回実行し、Hub ログイン画面の HTTP 200、PID の維持、dpkg の status ファイルと Rackslab の APT ソースのハッシュが変わらないことを確認しました。
 
 次の項目は本番環境で未検証です。導入・保守時に実機で確認してください。
 
 - 本番サーバーでの実運用操作と OS 再起動時のサービス連動
 - Ubuntu 24.04 から 26.04 への OS アップグレード手順
 - 物理 GPU 環境での GPU 隔離・枚数割当・Notebook 実行・ハードウェア監視表示
-- 大学 VPN 経由の HTTPS・8443 番ポート・SSH アクセス制御
+- 大学 VPN 経由の HTTPS（443 番ポート）・SSH アクセス制御
 - 大学の SMTP リレーを用いた実際のメール配送と通知受信

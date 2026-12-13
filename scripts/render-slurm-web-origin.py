@@ -1,10 +1,8 @@
-"""Copy a stock Hub's effective literal ACL into the separate dashboard vhost."""
-import errno
+"""Apply the Hub access rules to its sibling dashboard locations on HTTPS 443."""
 import ipaddress
 import os
 from pathlib import Path
 import re
-import socket
 import sys
 
 INCLUDE = "include /etc/nginx/lab-server.d/*.conf;"
@@ -12,7 +10,7 @@ DISABLED_HUB = "return 404; # MANAGE_HUB=no"
 
 
 def fail(detail):
-    sys.exit(f"{detail} Preserve the current vhost and merge the 443 redirect include and 8443 site ACL before retrying.")
+    sys.exit(f"{detail} Preserve the current vhost and merge the dashboard include and 443 site ACL before retrying.")
 
 
 def clean(line):
@@ -47,19 +45,20 @@ def apply(config, candidate):
                     "proxy_pass http://localhost:8000;", "proxy_pass http://127.0.0.1:8000;"}:
                 raw, line = "        " + expected, expected
             if line == expected and os.getenv("MANAGE_HUB", "yes") == "no":
-                # Keep the nested /status/ redirects, never forward other
+                # Keep the sibling /status/ routes, never forward other
                 # requests to an unverified listener on a shared machine.
                 raw = "        " + DISABLED_HUB
         if line != expected:
             fail(f"Customized Hub configuration at {config}.")
         expected = next(wanted, None)
+        if line == "location / {":
+            rendered.append("    " + INCLUDE)
         rendered.append(raw)
         if line == "server {":
             servers.append(line)
             scopes.append("https" if len(servers) == 2 else "http")
         elif line == "location / {":
             scopes.append("root")
-            rendered.append("        " + INCLUDE)
         elif line.endswith("{"):
             scopes.append("map")
         elif line == "}":
@@ -67,48 +66,30 @@ def apply(config, candidate):
     if expected is not None:
         fail(f"Incomplete Hub configuration at {config}.")
     candidate.write_text("\n".join(rendered) + "\n")
-    return location_acl or server_acl
-
-
-def check_listener(dump, managed):
-    found = False
-    sections = re.split(r"(?m)^# configuration file (.+):[ \t]*$", dump)[1:]
-    for config, content in zip(sections[::2], sections[1::2]):
-        content = re.sub(r"(?m)#.*$", "", content)
-        for address in re.findall(r"(?:^|[;{}])\s*listen\s+[\x22\x27]?([^\s;\x22\x27]+)", content):
-            if address == "8443" or address.endswith(":8443"):
-                if config != managed:
-                    fail(f"TCP 8443 is already configured in {config}.")
-                found = True
-    if not found:
-        for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
-            try:
-                with socket.socket(family) as sock:
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    sock.bind((address, 8443))
-            except OSError as err:
-                if err.errno != errno.EAFNOSUPPORT:
-                    fail(f"TCP 8443 is unavailable ({err}).")
+    return server_acl, location_acl
 
 
 def main():
-    hub, candidate, portal, dump, managed = map(Path, sys.argv[1:])
+    hub, candidate, portal = map(Path, sys.argv[1:])
     if hub.is_symlink():
         fail(f"Refusing symlinked Hub vhost {hub}.")
-    check_listener(dump.read_text(), str(managed))
-    rules = apply(hub, candidate)
+    server_acl, location_acl = apply(hub, candidate)
+    rules = location_acl or server_acl
     policy = rules[:next((i + 1 for i, rule in enumerate(rules) if rule.endswith(" all;")), len(rules))]
     restricted = policy[-1:] == ["deny all;"] and all(
         not rule.startswith("allow ") or ipaddress.ip_network(rule.split()[1][:-1], strict=False).prefixlen > 0
         for rule in policy[:-1]
     )
-    external = os.environ.get("PORTAL_VPN_8443_CONFIRMED", "no")
+    external = os.environ.get("PORTAL_VPN_443_CONFIRMED", "no")
     if external not in {"yes", "no"}:
-        sys.exit("PORTAL_VPN_8443_CONFIRMED must be yes or no.")
+        sys.exit("PORTAL_VPN_443_CONFIRMED must be yes or no.")
     if not restricted and not Path("/etc/nginx/lab-status-vpn-allow.conf").is_file() and external != "yes":
-        sys.exit("TCP 8443 requires a restrictive Hub allow/deny ACL or /etc/nginx/lab-status-vpn-allow.conf. "
-                 "If an external firewall already limits TCP 8443 to the site VPN, set PORTAL_VPN_8443_CONFIRMED=yes.")
-    portal.write_text(portal.read_text().replace("    deny all; # __LAB_HUB_NETWORK_ACL__", "\n".join("    " + rule for rule in rules)))
+        sys.exit("TCP 443 requires a restrictive Hub allow/deny ACL or /etc/nginx/lab-status-vpn-allow.conf. "
+                 "If an external firewall already limits TCP 443 to the site VPN, set PORTAL_VPN_443_CONFIRMED=yes.")
+    # Leave server-level access control inherited. Only a location / override
+    # needs to be reproduced in the sibling dashboard locations.
+    override = "\n".join("    " + rule for rule in location_acl)
+    portal.write_text(portal.read_text().replace("    deny all; # __LAB_HUB_NETWORK_ACL__", override))
 
 
 if __name__ == "__main__":

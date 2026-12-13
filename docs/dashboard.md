@@ -2,7 +2,7 @@
 
 ## アクセス URL と権限
 
-大学 VPN 内で `https://サーバー名/status/`（旧 `/hub/status/` も転送）を開くと、同一ホスト・既存 TLS 証明書の HTTPS 8443 `/status/` へ転送されます。JupyterHub のオリジンと分離するため、8443 には Hub を公開しません。認証には Linux アカウント（PAM、`root` 不可）を使い、普段の Linux パスワードでログインします。
+大学 VPN 内で `https://サーバー名/status/` を開くと、JupyterHub と同じホストの HTTPS 443 でダッシュボードを直接表示します。旧 URL の `/hub/status/` にアクセスした場合は、同一ホストの `/status/` へ転送されます。認証には Linux アカウント（PAM、`root` 不可）を使い、普段の Linux パスワードでログインします。
 
 - **一般ユーザー（学生）** 自分の Jobs・Past Jobs（標準では過去 7 日間まで）と、クラスタ全体の Slurm 割当・ノード・パーティションを確認できます。`/status/hardware/`（約 1 分更新）では、全体の Slurm 割当とは別に、実 CPU・RAM・各 GPU の稼働率/VRAM・SSD 容量と取得可能な稼働率も確認できます（個別ジョブ情報は非表示）。
 - **管理者** `sudo` グループ所属者と `PORTAL_ADMINS` 指定者が該当し、全員のジョブと履歴を閲覧し、実行中・待機中のジョブを操作できます。
@@ -12,10 +12,11 @@
 
 本構成は Ubuntu 26.04 (amd64) 専用です。ネイティブ Slurm と Rackslab 公式 deb パッケージ版の Slurm-web 8.0.0 を連携します。各ソフトウェアのバージョン一覧は `README.md` のバージョン表を参照してください。
 
-Nginx は HTTPS の 443 と 8443 の両方を担当します。443 は JupyterHub の入口と `/status/` から 8443 へのリダイレクトを受け持ちます。8443 はダッシュボード専用のオリジンとして、`lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継します。エージェントとゲートウェイは `PrivateNetwork=yes` と `JoinsNamespaceOf` でホストから隔離した共有ネットワーク名前空間内で動作します。
+Nginx は HTTPS 443 で JupyterHub の入口と `/status/` の両方を担当します。`/status/` は `lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継し、旧 URL の `/hub/status/` は同一ホストの `/status/` へ転送します。エージェントとゲートウェイは `PrivateNetwork=yes` と `JoinsNamespaceOf` でホストから隔離した共有ネットワーク名前空間内で動作します。管理下にあった旧 8443 の公開設定は、セットアップ成功時に解除されます。
 
-- **既存 TLS 証明書と ACL** 既存の `/etc/lab-server/web.conf` や Nginx 設定の証明書・秘密鍵を維持します。既存の Nginx VPN ACL（`/etc/nginx/lab-status-vpn-allow.conf` や Hub 側の `allow`/`deny` 設定）も 8443 へ引き継ぎます。
-- **`MANAGE_HUB=no` の動作** JupyterHub を管理しない場合、443 は `/status/` への転送だけを行い、それ以外のパスには 404 を返します。
+- **既存 TLS 証明書と VPN ACL** 既存の `/etc/lab-server/web.conf` や Nginx 設定の証明書・秘密鍵を維持します。既存の `/etc/nginx/lab-status-vpn-allow.conf` や Hub 側の制限的な `allow`/`deny` 設定がある場合はそのまま利用します。外部ネットワーク側の制限を使う場合は、HTTPS 443 が大学 VPN のみに制限されていることを別途確認したうえで、`/etc/lab-server/setup.conf` に `PORTAL_VPN_443_CONFIRMED=yes`（既定 `no`）を設定してください。旧設定キー `PORTAL_VPN_8443_CONFIRMED` は無視されるため、移行時は 443 の制限を確認して新キーへ切り替えます（Nginx 側に既存 ACL がある場合は設定不要です）。
+- **`MANAGE_HUB=no` の動作** JupyterHub を管理しない場合、HTTPS 443 には `/status/` と旧 `/hub/status/` からの転送だけを残し、`/hub/health` など他のパスには 404 を返します。
+- **同一オリジン運用に関する注意** JupyterHub と併用している間は HTTPS 443 で同一オリジンとなるため、Hub 側のノートブックや拡張機能からダッシュボードのセッションへ影響するリスクがあります。信頼できる少人数の利用を前提とし、管理者はノートブック操作と分けた別ブラウザプロファイルでの利用を推奨します。ジョブの取消や改名などの変更操作は操作者自身のパスワードによる PAM 再認証で保護されますが、閲覧系セッション自体は再認証の対象外である点に留意してください。
 
 ## 事前準備（管理者が先に実施）
 
@@ -103,7 +104,7 @@ Podman 版からネイティブ deb 版へ移行する場合は、次の順序�
 | `LAB_SERVER_NAME` / `LAB_SERVER_TLS_CERT` / `LAB_SERVER_TLS_KEY` | 空欄時は既存の `/etc/lab-server/web.conf` と Nginx 設定・現在の証明書を維持 |
 | `PORTAL_USERS` | ログイン許可ユーザーを空白区切りで指定（制限付き・カスタム Hub 認証からの移行時は必須） |
 | `PORTAL_ADMINS` | `sudo` グループ以外に追加する管理者を空白区切りで指定（未定義時のみ既存 TOML の `jupyterhub.admin_users` を継承、空値は追加なし） |
-| `PORTAL_VPN_8443_CONFIRMED` | 既定 `no`。ポート 8443 が大学 VPN のみから到達可能とネットワーク管理者に確認できた場合のみ `yes`（推測で設定しない） |
+| `PORTAL_VPN_443_CONFIRMED` | 既定 `no`。ポート 443 が大学 VPN のみから到達可能とネットワーク管理者に確認できた場合のみ `yes`（推測で設定しない） |
 
 ログインを `sakurai` と `admin-student` の 2 人だけに限定したい場合の設定例です。`admin-student` が Linux の `sudo` グループに所属していれば、`PORTAL_ADMINS` の追加指定は不要です。
 
@@ -117,7 +118,7 @@ PAM ポータル（`lab-portal`）が発行する短期 JWT を Nginx 経由で 
 
 - **アカウント無効化** Linux 側で該当アカウントをロック・無効化します。過去のジョブ帰属を保つため、ログイン名と UID は卒業・離籍後も再利用しないでください。
 - **セッション一斉失効** 既存の閲覧セッションを即時切断したい場合は `sudo systemctl restart lab-portal` を実行します。
-- **接続元制限** 既存の Nginx VPN ACL を再利用します。ネットワーク側で制限する場合は、ポート 8443 の到達範囲を確認したうえで `PORTAL_VPN_8443_CONFIRMED=yes` を設定します。
+- **接続元制限** 既存の Nginx VPN ACL を再利用します。ネットワーク側で制限する場合は、ポート 443 の到達範囲を確認したうえで `PORTAL_VPN_443_CONFIRMED=yes` を設定します。
 
 ## バックアップと復旧
 
@@ -136,9 +137,9 @@ Web 関連の退避先は `/var/backups/lab-server/実行時のディレクト�
 - Rackslab 公式 deb（`8.0.0-1.ubuntu2604`）と事前ビルド済み UI を使った導入および再実行の冪等性
 - 旧構成からの移行失敗時に旧 8443 を閉じ 503 メンテナンス応答へ切り替える挙動と、Nginx 再起動失敗時に 443・8443 を停止する挙動
 - `PrivateNetwork=yes` による共有名前空間の隔離と、Unix ソケット経由のゲートウェイ疎通
-- 443 から 8443 `/status/` への転送、8443 上の Hub パス遮断（404）、不正 Host ヘッダ拒否（421）、CORS 抑止
-- `PORTAL_VPN_8443_CONFIRMED=no` 時のプリフライト拒否、8443 競合検知、既存 VPN ACL および Hub 側 ACL の引き継ぎ
-- `MANAGE_HUB=no` 時の 443 動作（`/status/` 転送のみ、他は 404）と、カスタム設定ファイルの保護
+- 443 の `/status/` 直接表示、`/hub/status/` から同一ホスト `/status/` への転送、セットアップ成功時の管理下旧 8443 解除、不正 Host ヘッダ拒否（421）および CORS 抑止の確認
+- `PORTAL_VPN_443_CONFIRMED=no` 時のプリフライト拒否、旧キー `PORTAL_VPN_8443_CONFIRMED` の無視、既存 `/etc/nginx/lab-status-vpn-allow.conf` および Hub 側制限 ACL の適用確認
+- `MANAGE_HUB=no` 時の 443 動作（`/status/` と旧 URL 転送のみ残し、`/hub/health` など他は 404）と、カスタム設定ファイルの保護確認
 - 実 PAM ユーザー（一般学生と管理者）によるログイン・ログアウト、ハードウェア画面表示、ジョブ操作と権限分離
 
 一方、本番環境での実操作、OS の 24.04 から 26.04 への更新、物理 GPU を用いた実測、学内 VPN 経由の到達性確認、メール配送は未検証です。

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import requests
 
-origin = "https://localhost:8443"
+origin = "https://localhost"
 api = origin + "/status/api/agents/lab-gpu-server"
 forged = {"Authorization": "Bearer forged", "X-Remote-User": "labadmin"}
 
@@ -130,7 +130,7 @@ assert student.post(other_url, data={"action": "cancel", "_xsrf": student.cookie
                     headers={"Origin": origin}).status_code == 404
 assert change(student, own, "cancel", password="wrong") == 403
 assert change(student, own, "cancel", xsrf="wrong") == 403
-assert change(student, own, "cancel", action_origin="https://localhost") == 403
+assert change(student, own, "cancel", action_origin="https://localhost:8443") == 403
 assert change(student, own, "rename", name="jupyterhub-singleuser") == 400
 hub_job = submit("student", "jupyterhub-singleuser")
 assert change(student, hub_job, "rename") == 400
