@@ -13,8 +13,8 @@ ask() {
   case ${reply:-n} in [yY]|[yY][eE][sS]) return 0 ;; [nN]|[nN][oO]) return 1 ;; *) echo "y または n を指定してください。" >&2; exit 1 ;; esac
 }
 
+bash scripts/check-prerequisites.sh access
 if [[ ${ENABLE_SSH:-no} == yes ]]; then
-  if ! command -v sshd >/dev/null; then apt-get install -y openssh-server; fi
   if ! systemctl is-active --quiet ssh.socket && ! systemctl is-active --quiet ssh.service; then systemctl enable --now ssh; fi
 fi
 
@@ -53,10 +53,6 @@ if [[ -n ${SSH_USERS:-} ]]; then
 fi
 
 [[ -n ${SMTP_HOST:-} ]] || exit 0
-if [[ -x /usr/sbin/sendmail ]] && ! command -v postconf >/dev/null; then
-  echo "既存 MTA を保持します。配送設定はその MTA の管理方法に従ってください。"
-  exit 0
-fi
 host=$SMTP_HOST
 port=${SMTP_PORT:-}
 [[ $host =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ &&
@@ -84,17 +80,13 @@ if command -v postconf >/dev/null && systemctl is-active --quiet postfix &&
 fi
 echo "ローカルのみでメールを受け付け、[$host]:$port への TLS 配送を設定します。"
 ask "このホストの既存の配送設定をバックアップして適用しますか？" || exit 0
-if [[ -d /etc/postfix ]]; then cp -a /etc/postfix "$backup/postfix"; fi
-apt-get install -y postfix bsd-mailx ca-certificates
-if [[ $sasl == yes ]]; then apt-get install -y libsasl2-modules; fi
-# Snapshot package defaults on a new host as well as existing site settings.
-cp -a /etc/postfix "$backup/pre-relay"
+cp -a /etc/postfix "$backup/postfix"
 restore() {
   local rc=$?
   if (( rc )); then
-    cp -p "$backup/pre-relay/main.cf" /etc/postfix/main.cf
+    cp -p "$backup/postfix/main.cf" /etc/postfix/main.cf
     for f in "$map" "$map.db"; do
-      if [[ -f "$backup/pre-relay/${f##*/}" ]]; then cp -p "$backup/pre-relay/${f##*/}" "$f"; else rm -f -- "$f"; fi
+      if [[ -f "$backup/postfix/${f##*/}" ]]; then cp -p "$backup/postfix/${f##*/}" "$f"; else rm -f -- "$f"; fi
     done
     systemctl restart postfix || true
     echo "SMTP 設定を復元しました: $backup" >&2

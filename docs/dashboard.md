@@ -8,15 +8,96 @@
 - **管理者** `sudo` グループ所属者と `PORTAL_ADMINS` 指定者が該当し、全員のジョブと履歴を閲覧し、実行中・待機中のジョブを操作できます。
 - **ジョブ操作** 詳細画面から取消と `PENDING` ジョブの改名が可能です（Hub ジョブ名は保護）。操作時は操作者自身のパスワードで再認証します。
 
-## 構成とセットアップ
+## 構成と Nginx の役割
 
-Ubuntu 24.04 (amd64) のネイティブ Slurm 26.11.0 と、Podman 版 Slurm-web 8.0.0 を連携します。新規導入・更新とも、リポジトリ直下で `./setup.sh` を実行してください（`sudo` が必要な段階でスクリプトが自動で昇格します）。パッケージ配置、UI ビルド、systemd ユニット設定は自動で実行されます。
+本構成は Ubuntu 26.04 (amd64) 専用です。ネイティブ Slurm と Rackslab 公式 deb パッケージ版の Slurm-web 8.0.0 を連携します。各ソフトウェアのバージョン一覧は `README.md` のバージョン表を参照してください。
+
+Nginx は HTTPS の 443 と 8443 の両方を担当します。443 は JupyterHub の入口と `/status/` から 8443 へのリダイレクトを受け持ちます。8443 はダッシュボード専用のオリジンとして、`lab-portal` の PAM 認証と `lab-slurm-web-gateway.service` の Unix ソケット（`/run/lab-slurm-web/gateway.sock`）を中継します。エージェントとゲートウェイは `PrivateNetwork=yes` と `JoinsNamespaceOf` でホストから隔離した共有ネットワーク名前空間内で動作します。
+
+- **既存 TLS 証明書と ACL** 既存の `/etc/lab-server/web.conf` や Nginx 設定の証明書・秘密鍵を維持します。既存の Nginx VPN ACL（`/etc/nginx/lab-status-vpn-allow.conf` や Hub 側の `allow`/`deny` 設定）も 8443 へ引き継ぎます。
+- **`MANAGE_HUB=no` の動作** JupyterHub を管理しない場合、443 は `/status/` への転送だけを行い、それ以外のパスには 404 を返します。
+
+## 事前準備（管理者が先に実施）
+
+`./setup.sh` を実行する前に、管理者が前提パッケージの導入と UI ビルドを済ませておく必要があります。
+
+### 1. ベンダーサービスの事前マスク
+
+Rackslab の公式パッケージは標準の `slurm-web-agent.service` と `slurm-web-gateway.service` を同梱しています。本構成では専用の `lab-slurm-web-agent.service` と `lab-slurm-web-gateway.service` を使うため、パッケージ導入前にベンダー側のユニットをマスクして不要な自動起動を防ぎます。導入後もこれらを有効化しないでください。
+
+```bash
+sudo systemctl mask slurm-web-agent.service slurm-web-gateway.service
+```
+
+既存のベンダー提供 `slurm-web-agent.service` や `slurm-web-gateway.service`（`lab-` が付かないもの）が起動中または自動起動の設定になっている場合は、事前に移行計画を確認してください。`mask` を設定するだけでは稼働中のプロセスは止まらず、パッケージの更新や切り戻し、OS の更新も `./setup.sh` の管理外です。
+
+### 2. 標準 APT パッケージの導入
+
+Web 実行と UI ビルドに必要なパッケージを導入します。UI ビルドには `nodejs`、`npm`、`patch`、`curl`、`ca-certificates` が必須です。
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-remove --no-install-recommends \
+  sysstat nginx curl ca-certificates openssl gunicorn \
+  python3-pamela python3-tornado python3-jwt \
+  nodejs npm patch
+```
+
+### 3. Rackslab 公式 deb パッケージの導入
+
+署名鍵を `/etc/apt/keyrings/rackslab.asc` に保存し、フィンガープリント `2C7C5647ED8480198868C40273BD702ABF0CF2F8` を指定して Ubuntu 26.04 向けリポジトリを登録します。その後、バージョン `8.0.0-1.ubuntu2604` を指定して導入します。
+
+```bash
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://pkgs.rackslab.io/keyring.asc -o /etc/apt/keyrings/rackslab.asc
+echo 'deb [signed-by=/etc/apt/keyrings/rackslab.asc,2C7C5647ED8480198868C40273BD702ABF0CF2F8] https://pkgs.rackslab.io/deb ubuntu26.04 main slurmweb-8' | \
+  sudo tee /etc/apt/sources.list.d/rackslab.list >/dev/null
+sudo apt-get update
+sudo apt-get install --no-remove --no-install-recommends \
+  python3-slurm-web=8.0.0-1.ubuntu2604 \
+  slurm-web-agent=8.0.0-1.ubuntu2604 \
+  slurm-web-gateway=8.0.0-1.ubuntu2604
+```
+
+### 4. パッチ済み UI の事前ビルド
+
+リポジトリ直下で管理者が事前に UI をビルドします。
+
+```bash
+sudo bash scripts/build-slurm-web-ui.sh
+```
+
+## 新規導入・移行・個別更新の進め方
+
+作業の種類によって手順を区別します。
+
+- **新規導入** 事前準備と `/etc/lab-server/setup.conf` の作成を済ませた後、リポジトリ直下で `./setup.sh` を実行します。
+- **Podman 旧版（`17d2dca`）からの移行** 下の移行手順に従ってメンテナンス停止・調査・事前準備を行ってから `./setup.sh` を実行します。
+- **導入後の個別更新** すでにネイティブ構成（`pam-native-v3`）で稼働している環境で設定やスクリプトを更新する場合は、必要に応じて UI を再ビルドしたうえで `./setup.sh` を再実行します。
+
+## Podman 旧版（`17d2dca`）からの移行
+
+旧版で維持すべき `/etc/lab-server/web.sha256`、`/etc/lab-server/portal`、`/etc/lab-server/slurm-web-keys`、`/etc/slurm-web` は、パーミッションごと退避してください。deb パッケージの導入時に旧設定をむやみに上書きしないよう注意してください。UI ビルダーは `/usr/local/share/lab-server/slurm-web-8.0.0-pam-v1/index.html` がすでに存在すれば、そのまま再利用します。
+
+Podman 版からネイティブ deb 版へ移行する場合は、次の順序を守ってください。
+
+1. **メンテナンス停止** メンテナンス時間を設け、利用者に周知したうえで旧ダッシュボード関連サービスを停止します。
+2. **OS 更新の分離** Ubuntu 24.04 から 26.04 への OS アップグレードは本手順とは別に実施し、26.04 で安定稼働することを確認してから移行に進みます。
+3. **APT ソース重複の確認** `/etc/apt/sources.list.d/` に旧 Ubuntu 24.04 向けの Rackslab リポジトリ設定が残っていないか確認し、重複があれば整理します。
+4. **既存設定の保持** `/etc/lab-server/setup.conf`、`/etc/lab-server/web.conf`、TLS 証明書と秘密鍵、Nginx の VPN ACL は削除せずそのまま保持します。
+5. **既存の起動構成の調査** 移行前に `systemctl status` や `/etc/systemd/system/`、`/etc/lab-server/portal/` を確認し、旧ユニットのシンボリックリンクや独自カスタム設定の有無を把握しておきます。
+6. **事前準備とセットアップ実行** 上記の事前準備（マスク・APT 導入・UI ビルド）を済ませ、`./setup.sh` を実行します。
+7. **旧 Podman 環境の手動撤去** 新構成のログイン・権限・ジョブ表示を確認した後、不要になった旧 Podman コンテナやイメージを管理者が対象を特定して個別に撤去します。他の用途のコンテナに影響するため、全コンテナの一括削除や `podman` の一括 purge は禁止します。
+
+なお、移行途中で失敗した場合、旧構成（Podman 版や旧 v4）への自動再公開は行いません。
+
+## 設定ファイル（`/etc/lab-server/setup.conf`）
 
 `/etc/lab-server/setup.conf` の主な設定キーは以下のとおりです。
 
 | 設定キー | 内容 |
 | --- | --- |
-| `MANAGE_SLURM` | `auto` または `yes` |
+| `MANAGE_SLURM` | `auto`、`yes` または `no` |
 | `MANAGE_WEB` | `yes` |
 | `MANAGE_HUB` | JupyterHub を管理しない場合は `no` |
 | `LAB_SERVER_NAME` / `LAB_SERVER_TLS_CERT` / `LAB_SERVER_TLS_KEY` | 空欄時は既存の `/etc/lab-server/web.conf` と Nginx 設定・現在の証明書を維持 |
@@ -38,13 +119,29 @@ PAM ポータル（`lab-portal`）が発行する短期 JWT を Nginx 経由で 
 - **セッション一斉失効** 既存の閲覧セッションを即時切断したい場合は `sudo systemctl restart lab-portal` を実行します。
 - **接続元制限** 既存の Nginx VPN ACL を再利用します。ネットワーク側で制限する場合は、ポート 8443 の到達範囲を確認したうえで `PORTAL_VPN_8443_CONFIRMED=yes` を設定します。
 
-## バックアップと復元
+## バックアップと復旧
 
-Web 関連の退避先は `/var/backups/lab-server/実行時のディレクトリ/web/run.*/`（`files` に旧ファイル、`changed` に変更一覧、`units` にサービス状態）です。導入失敗時は自動復元を試みます。旧版（Slurm-web v4）への切り戻しではアクセスを閉じた状態で復旧してください。旧版では学生にも他の人のジョブが見えます。メンテナンス用設定で Nginx を起動できない場合は HTTPS を停止するため、Hub の入口も一時的に利用できなくなります。修正後に `./setup.sh` を再実行してください。
+Web 関連の退避先は `/var/backups/lab-server/実行時のディレクトリ/web/run.*/` です。`files` に旧ファイル、`changed` に変更一覧、`units` にサービス状態が記録されます。
 
-## 検証状況
+- **ネイティブ構成（`pam-native-v3`）更新時の失敗** 変更前のファイルと systemd ユニット状態へ自動復元を試みます。
+- **旧構成からの移行時の失敗** 旧構成の自動再公開は行いません。443 の `/status/` はメンテナンス応答（503）に切り替え、旧 8443 の公開設定を閉じます。
+- **Nginx の再起動にも失敗した場合** 旧ワーカーが古い設定のまま残るのを防ぐため、Nginx 自体を停止します。この間は 443 の Hub 入口も一時的に利用できなくなります。
 
-検証環境では、実 Slurm 26.11.0・Slurm-web 8.0.0・MariaDB・PAM・Nginx を使い、2 種類の管理者と学生の実ジョブで動作を確認済みです。検証環境では `systemctl` の呼び出しをテスト用の監督プロセスに置き換えました。GPU を含む本番環境全体での動作確認は未完了です。
+障害時は退避先の `health.log` や `journalctl` で原因を確認し、設定を修正したうえで `./setup.sh` を再実行してください。旧版（Slurm-web v4）へ手動で切り戻す場合は、学生にも他者のジョブが見えるため、外部からのアクセスを閉じた状態で作業してください。
+
+## 検証状況とテスト観点
+
+使い捨ての Ubuntu 26.04 systemd コンテナを用いた `tests/test_web_setup.sh` では、以下の観点を検査します。
+
+- Rackslab 公式 deb（`8.0.0-1.ubuntu2604`）と事前ビルド済み UI を使った導入および再実行の冪等性
+- 旧構成からの移行失敗時に旧 8443 を閉じ 503 メンテナンス応答へ切り替える挙動と、Nginx 再起動失敗時に 443・8443 を停止する挙動
+- `PrivateNetwork=yes` による共有名前空間の隔離と、Unix ソケット経由のゲートウェイ疎通
+- 443 から 8443 `/status/` への転送、8443 上の Hub パス遮断（404）、不正 Host ヘッダ拒否（421）、CORS 抑止
+- `PORTAL_VPN_8443_CONFIRMED=no` 時のプリフライト拒否、8443 競合検知、既存 VPN ACL および Hub 側 ACL の引き継ぎ
+- `MANAGE_HUB=no` 時の 443 動作（`/status/` 転送のみ、他は 404）と、カスタム設定ファイルの保護
+- 実 PAM ユーザー（一般学生と管理者）によるログイン・ログアウト、ハードウェア画面表示、ジョブ操作と権限分離
+
+一方、本番環境での実操作、OS の 24.04 から 26.04 への更新、物理 GPU を用いた実測、学内 VPN 経由の到達性確認、メール配送は未検証です。
 
 ## 参考資料
 

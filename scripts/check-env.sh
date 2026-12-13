@@ -46,7 +46,7 @@ for cmd in sbatch srun squeue sinfo sacct scancel sstat scontrol sacctmgr; do
 done
 run sinfo --version
 run dpkg-query -W 'slurm-smd*' 'slurm-wlm*' mariadb-server postfix bsd-mailx
-if command -v podman >/dev/null; then run podman --version; fi
+run dpkg-query -W 'slurm-web-*' python3-slurm-web gunicorn
 run command -v mail
 run stat -fc %T /sys/fs/cgroup
 run lscpu

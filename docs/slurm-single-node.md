@@ -1,151 +1,106 @@
 # 単一ノード Slurm 導入・移行手順
 
-Ubuntu 単一ノードでは `/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）と `SLURM_USERS` を設定して `./setup.sh` を実行すると、配置・会計・登録をまとめて実施できます（実行時の確認は基本的に `y/n` のみです）。本文は個別設定や復元時の参照用です。
+この手順書は、Ubuntu 26.04 (amd64) の単一ノード環境へ SchedMD 版 Slurm 26.11.0 を導入および構成するための資料です。システム全体の概要と他の手順書への案内は [README.md](../README.md) を参照してください。
 
-対象は Ubuntu の単一ノードです。リポジトリのルートから `bash scripts/check-env.sh` を実行し、Slurm の版、`slurmd -C` の物理コア・スレッド構成と RealMemory、NVIDIA ドライバーと GPU 枚数を確認します。既存運用中は `scontrol show node` と `scontrol show config` の資源・パス・プラグイン設定も保存してください。
+本番環境での実操作、OS 更新、物理 GPU での動作、学内 VPN 経由の接続、メール配送については未検証です。実運用へ適用する際は、必ず実機で動作を確認してください。
 
-## Slurm 23.11（会計あり）からの更新・復旧手順
+旧版 23.11 からの自動段階更新および `/opt/slurm` からの自動切替は廃止しました。旧版（コミット `17d2dca`）での更新や切替が途中で中断している場合は、新手順へ進まず、まず旧版の手順とスクリプトで復旧を完了してください。
 
-単ノード Ubuntu 24.04 (amd64) の Slurm を、`23.11.4` → `25.05.9` → `26.11.0` の順に段階更新します。手順の前提は [SchedMD アップグレードガイド](https://slurm.schedmd.com/upgrades.html) に準拠しています。
+## 1. 導入の前提と事前準備
 
-### 事前準備
+対象は Ubuntu 26.04 (amd64) の単一ノードです。Slurm 本体は SchedMD 公式ソースからビルドした 26.11.0 の `.deb` パッケージ 6 個を、管理者が手動で別途準備して事前導入します。Ubuntu 標準リポジトリが提供する Slurm パッケージとは混在させないでください。
 
-- 実行中・保留中のジョブは強制停止しません。利用者へ新規 `sbatch` の停止を依頼し、`squeue` が空になってから開始してください。
-- パッケージ取得とビルドのため、十分なディスク空き容量と外部通信が必要です。事前ビルド済みパッケージを使う場合は、`root` 所有でバージョン別に配置した `SLURM_PACKAGE_DIR` を指定できます。
-- `./setup.sh` がビルドに必要なパッケージを準備するときは、既存の `libmysqlclient-dev`（amd64）があれば利用し、なければ `libmariadb-dev` を使用します。パッケージの削除や Slurm・MUNGE・MariaDB サーバー等の更新が必要な場合はビルド前に中止します。
-- その他の依存パッケージの更新が必要な場合は対象を表示して確認を求めます（`y` で許可、既定 `N`）。なお、これらの依存パッケージ更新は Slurm のロールバック対象外です。
-- 更新前の正確なバージョンの `.deb` が `apt` から入手できない場合は、root 管理の `SLURM_PACKAGE_DIR/旧バージョン/` に該当する `.deb` 一式を配置してください。
-- GPU 制限・プリエンプション・メール通知など本番固有の設定は、更新後に実機で確認してください。
+事前導入する Slurm パッケージは次の 6 個です。
 
-### 更新の実行
+- `slurm-smd`
+- `slurm-smd-client`
+- `slurm-smd-slurmd`
+- `slurm-smd-slurmctld`
+- `slurm-smd-slurmdbd`
+- `slurm-smd-slurmrestd`
 
-`/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）、`MANAGE_WEB=yes`、必要に応じ `MANAGE_HUB=no` を設定し、リポジトリ直下で `./setup.sh` を実行します（`sudo` が必要な段階でスクリプトが自動で昇格します）。更新前に、会計・構成・state と一致する旧 `.deb` 群が実行時に表示されるバックアップディレクトリの `slurm-packages/` 以下へ退避されます。
+サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。メールリレーや通知設定の詳細は `docs/ssh-mail.md` を参照してください。
 
-### 失敗時の復旧
+作業の前に、リポジトリのルートで `bash scripts/check-env.sh` を実行し、OS の版、`slurmd -C` の CPU とメモリ構成、NVIDIA ドライバーと GPU 枚数を確認します。既に Slurm を運用している場合は、`scontrol show node` と `scontrol show config` の出力も控えておきます。
 
-- **ジョブ受付の再開前に Web または Hub が失敗した場合** Slurm コアが準備完了（core-ready）であれば、`./setup.sh` を再実行します。
-- **Slurm コア更新の途中で失敗した場合** 画面に表示されたバックアップディレクトリを変数に設定し、以下を実行して直前の会計・状態を復元します。最終段階で会計設定の適用またはジョブ受付の再開に入った場合は、エラーの案内に従い `./setup.sh` で更新を完了してください。
-  ```bash
-  BACKUP_DIR="/var/backups/lab-server/画面に表示されたディレクトリ名"
-  sudo scripts/slurm-packages.sh rollback "$BACKUP_DIR"
-  ```
-- **Web の復元** Web 側は別途バックアップから復元します。旧版（Slurm-web v4）への自動再公開は行いません。
+## 2. Slurm 26.11.0 パッケージのビルドと導入
 
-## 1. 新規導入と既存移行の切り分け
-
-- 新規導入: 事前バックアップは不要。`slurm/accounting.sql` による DB 初期化、`slurm/lab-bootstrap.sacctmgr`、`slurm/lab-policy.sacctmgr` を順に適用する。
-- 既存移行: 事前バックアップを取得したうえで、既存のクラスタ名・アカウント・ノード名・各種パスを保持し、必要な変更のみ設定候補へ統合する。`lab-bootstrap.sacctmgr` は新規専用であり、`lab-policy.sacctmgr` もクラスタ全体に影響して他の QoS を奪うためそのまま適用しない。
-
-既存の Slurm に初めて会計を追加する場合は、既存クラスタ名・state・ユーザーを保存したうえで、新規 DB の初期化と利用者登録の手順を使います。登録ファイル中のクラスタ名は既存環境に合わせてください。
-
-### 旧 Slurm からの移行
-
-`/opt/slurm/<version>` の旧 Slurm から SchedMD パッケージ版への一回限りの移行は、単一ノード・旧パーティション `UP`・旧会計なしが前提です（`apple` 実機での切り替えは未検証）。
-
-`/etc/lab-server/setup.conf` で Slurm 管理が有効な状態で `./setup.sh` を実行するとコマンドとユニットを照合し、差分・対象ファイル・旧クラスタ名/ノードを表示します。確認で `y` を選ぶと旧パーティションを `INACTIVE` にし、保留を含む全キューが空であることを再確認後、Hub と旧サービスを停止して旧設定・state/spool・unit/CLI 別名の原本をバックアップ配下の `legacy-slurm/` へ退避します（元の `/opt` や spool は残ります）。
-
-新環境はクラスタ `lab-gpu-server` と実ホスト名でジョブ番号を独立管理し、`--gres=gpu:1` 等の全 GPU 単位を用います（`--gres=mps:…` は廃止）。`SLURM_USERS` にはジョブを投入する学生・管理者の Linux 名を指定します。
-
-移行後は SSH 再ログインした一般ユーザーで `readlink -f "$(command -v sbatch)"`、`printenv SLURM_CONF`、`sinfo -N -o "%N %P %t %G"`、`squeue` を確認し、`/opt` 旧版を向くユーザーの `PATH` や `SLURM_CONF` を修正してください。
-
-Slurm 段階の失敗時は新サービス停止を条件に旧 unit/CLI とパーティション状態を戻します。新 Slurm 起動確認後の Hub や Web の失敗は `./setup.sh` を再実行します。
-
-旧 22.05（会計なし・独立 `/opt` 構成）からの切替途中で手動復旧が必要な場合のみ、次のコマンドで旧クラスタを復元します。
-`finish`（commit）実行後（`forward-only` 到達後）はロールバックできないため、そのまま新クラスタ側でセットアップを完了させてください。
-`rollback` は新パーティションが `INACTIVE` かつジョブがない状態に限り、新会計データベースに触れず旧 `slurmctld` / `slurmd` とパーティション状態を復元します。
-旧版へ戻した後は、最新の Web サービスを再起動しないでください。
-セキュリティ上、旧 Web は自動公開されないため、必要な場合は対応する旧 Web 配置を復元したうえで別途起動してください。
+パッケージのビルドは、本番サーバーではなく別の使い捨て Ubuntu 26.04 (amd64) 環境で行うことを推奨します。ビルド用環境へ必要な開発パッケージを導入します。
 
 ```bash
-backup=$(sudo scripts/migrate-prefix-slurm.sh pending)
-sudo scripts/migrate-prefix-slurm.sh rollback "$backup/lab-server.toml" "$backup"
+sudo apt-get update
+sudo apt-get install --no-remove --no-install-recommends \
+  curl ca-certificates build-essential fakeroot bash-completion \
+  debhelper dh-exec hdf5-helpers libcurl4-openssl-dev libdbus-1-dev \
+  libfreeipmi-dev libgtk2.0-dev libhdf5-dev libhttp-parser-dev \
+  libhwloc-dev libipmimonitoring-dev libjson-c-dev libjwt-dev \
+  liblua5.3-dev liblz4-dev libmariadb-dev libmunge-dev libncurses-dev \
+  libpam0g-dev libperl-dev libpmix-dev librdkafka-dev libyaml-dev \
+  man2html-base po-debconf python3 bzip2 librrd-dev libsystemd-dev
 ```
 
-## 2. 事前確認とバックアップ（既存環境のみ）
-
-会計未導入なら `sacctmgr`、`slurmdbd` と DB ダンプの操作は省きます。既存 DB を使う場合はデータベース名を実環境に合わせます。既存環境ではサービス停止前に `StateSaveLocation`、サービス状態、会計設定を root 専用の一時ディレクトリへ退避する。`sacctmgr` は `cluster`、`assoc`、`qos` を別コマンドで取得する。
+次に、ビルダー上の非 root ユーザーで `scripts/build-slurm-packages.sh` を実行します。このスクリプトは SchedMD 公式アーカイブを取得して SHA-256 を検証し、6 個の `.deb` と `SHA256SUMS` を出力先配下の `26.11.0/` へ生成します。並列数は環境変数 `LAB_SLURM_BUILD_JOBS` で変更できます。
 
 ```bash
-set -eo pipefail
-BACKUP_DIR=$(sudo mktemp -d /root/lab-backup.XXXXXX)
-STATE_DIR=$(scontrol show config | awk '$1=="StateSaveLocation" {print $3}')
-test -n "$STATE_DIR"
-systemctl show -p Id,LoadState,ActiveState,SubState,UnitFileState \
-  mariadb munge slurmdbd slurmctld slurmd | sudo tee "$BACKUP_DIR/services.txt" >/dev/null
-sudo sacctmgr -P show cluster | sudo tee "$BACKUP_DIR/cluster.txt" >/dev/null
-sudo sacctmgr -P show assoc   | sudo tee "$BACKUP_DIR/assoc.txt" >/dev/null
-sudo sacctmgr -P show qos     | sudo tee "$BACKUP_DIR/qos.txt" >/dev/null
+mkdir -p "$HOME/slurm-packages"
+bash scripts/build-slurm-packages.sh "$HOME/slurm-packages"
 ```
 
-Slurm サービスを停止するのは、投入入口を閉鎖して既存キューの drain が完了した後に限る。DB ダンプ前に MariaDB を停止してはならない。MariaDB は稼働させたまま Slurm デーモンを止め、ダンプと設定・状態ディレクトリを退避する。
+生成された `26.11.0/` ディレクトリを `scp` や `rsync` などの安全な経路で本番サーバーへ転送し、配置先でハッシュを検証します。
 
 ```bash
-sudo systemctl stop slurmctld slurmd slurmdbd
-sudo mariadb-dump --single-transaction --result-file="$BACKUP_DIR/slurm_acct_db.sql" slurm_acct_db
-sudo cp -a /etc/slurm "$BACKUP_DIR/etc-slurm"
-sudo cp -a "$STATE_DIR" "$BACKUP_DIR/state"
+cd /path/to/transferred/26.11.0
+sha256sum -c SHA256SUMS
 ```
 
-## 3. パッケージ導入と設定候補の生成・配備
-
-Slurm に登録する利用者の Linux アカウントは事前に作成しておく。パッケージ追加は以下を実行する（通知用 MTA やリレー設定は `docs/ssh-mail.md` を参照）。
+新規導入では、管理者が `apt-get -s` で依存関係と不要な削除が発生しないことを事前確認したうえで、本体側パッケージと 6 個の `.deb` を導入します。
 
 ```bash
-sudo scripts/install-slurm-single-node.sh
+sudo apt-get update
+sudo apt-get -s install munge mariadb-server postfix bsd-mailx ./*.deb
+sudo apt-get install --no-remove munge mariadb-server postfix bsd-mailx ./*.deb
 ```
 
-Hub 設定と同じ TOML を明示し、存在しない root 専用パスへ設定候補を生成する。初回セットアップ前に限り、作業チェックアウトの `config/lab-server.toml` を指定してよい。既存移行では生成後、既存のクラスタ名・アカウント・ノード名・パス等を保持しつつ必要部分を `/root/slurm-candidate` へ統合する。
+既存の `/etc/slurm` がある環境では、パッケージ導入時に既存設定を保持し、上書きや差分が生じていないか導入後に必ず確認してください。
+
+## 3. セットアップスクリプトによる構成と確認
+
+Slurm に登録する利用者の Linux アカウントを事前に作成します。`/etc/lab-server/setup.conf` で `MANAGE_SLURM=auto`（または `yes`）と `SLURM_USERS` を設定し、リポジトリ直下で `./setup.sh` を実行すると、内部から `scripts/setup-slurm.sh` が呼ばれて単一ノード構成を実施します。
+
+スクリプトは次の流れで自動的に構成を進めます。
+
+1. 前提パッケージと `SLURM_CONF` を検証し、`slurm` システムユーザーを確認する。
+2. `munge`、`mariadb`、`slurmdbd`、`slurmctld`、`slurmd` の状態と `/etc/slurm` を実行ごとのバックアップ先へ退避する。
+3. 設定候補を生成し、既存の `slurm.conf` やローカル `slurmdbd.conf` がある場合は `ClusterName`、`StateSaveLocation`、`SlurmdSpoolDir`、および既存の DB 接続設定を保持する。
+4. `scripts/deploy-slurm-config.sh diff` で設定差分を表示し、稼働中クラスタではキューが空であることを確認したうえで適用可否を尋ねる。
+5. `munge` と `mariadb` を起動し、既存 DB がある場合はダンプを取得する。新規時は `slurm/accounting.sql` で DB を初期化する。
+6. `slurmdbd` を起動し、クラスタ、`background` QoS、アカウント、`slurm/lab-policy.sacctmgr` による QoS ポリシー（`normal` と `background`）、および `SLURM_USERS` の登録コマンドを表示して確認後に適用する。
+7. `slurmctld` と `slurmd` を有効化・起動し、ノード状態が `IDLE`、`ALLOCATED`、`MIXED` のいずれかかつ `gres/gpu=3` で応答することを確認する。
+
+既存の `/etc/slurm` で `Include` を使っている場合や、外部 SlurmDBD、複数パーティション、異なる `SlurmUser` を使用している場合は自動適用を中止します。その場合はバックアップ先に生成された候補ディレクトリを確認し、手動で統合してください。
+
+処理が途中で失敗した場合、スクリプトは設定ファイルとサービス状態の自動ロールバックを試みます。ただし会計 DB は履歴保護のため自動では戻しません。中断時は画面に表示されたバックアップ先の内容を確認してください。
+
+完了後は、次のコマンドで稼働状態と GPU 認識を手動でも確認します。
 
 ```bash
-sudo LAB_SERVER_CONFIG=/opt/lab-server/config/lab-server.toml \
-  python3 scripts/generate-slurm-config-single-node.py /root/slurm-candidate
-sudo scripts/deploy-slurm-config.sh diff /root/slurm-candidate
-```
-
-既存の Include・ポリシー・認証設定を確認し、必要箇所を候補へ反映して差分を再確認します。適用は合意したメンテナンス時間内に行います。
-
-```bash
-sudo scripts/deploy-slurm-config.sh apply /root/slurm-candidate
-```
-
-`slurmdbd.conf` の差分は機密配慮のため概要のみ表示されるので、詳細は root でローカル確認する。`apply` が行うのは設定ファイルの配置のみである。表示されたバックアップの絶対パスを `SLURM_BACKUP` に控え、設定ファイルを戻す場合は `sudo scripts/deploy-slurm-config.sh rollback "$SLURM_BACKUP"` を実行する。
-
-## 4. ディレクトリ初期化・DB 準備・サービス起動
-
-状態・スプール・ログ用ディレクトリを作成し、先に `mariadb` と `munge` を有効化・起動する。
-
-```bash
-sudo install -d -o slurm -g slurm /var/lib/slurm/slurmctld /var/log/slurm
-sudo install -d -o root -g root /var/lib/slurm/slurmd
-sudo systemctl enable --now mariadb munge
-```
-
-新規導入では `slurm/accounting.sql` で DB を初期化し、ローカルの MariaDB に対して `slurm` ユーザーで接続できることを確認する。`innodb_buffer_pool_size` と `innodb_lock_wait_timeout` は一律に決めず、`slurmdbd` ログ・Slurm 公式推奨・ホストの RAM 予算を見ながら判断する。その後 `slurmdbd` を起動する。
-
-```bash
-sudo mariadb < slurm/accounting.sql
-sudo -u slurm mariadb slurm_acct_db -e 'select 1'
-sudo systemctl enable --now slurmdbd
-```
-
-新規環境ではブートストラップ（クラスタ・`background` QoS・`lab` アカウント作成）と、反復可能なポリシー定義を順に投入する。`lab-policy.sacctmgr` は `normal`（Priority=100, `Preempt+=background`）と `background`（Priority=0, `Flags=NoReserve`, `PreemptMode=REQUEUE`）を設定し、`lab` アカウントに `DefaultQOS=normal` と `QOS=normal,background` を紐づける。
-
-```bash
-sudo sacctmgr -i < slurm/lab-bootstrap.sacctmgr
-sudo sacctmgr -i < slurm/lab-policy.sacctmgr
-```
-
-対象の Linux ユーザーが既に存在することを `id "$student"` で確認してから Slurm へ登録し、その後 `slurmctld` と `slurmd` を起動する。
-
-```bash
-student="alice"
-id "$student"
-sudo sacctmgr add user "$student" Cluster=lab-gpu-server Account=lab DefaultAccount=lab
-sudo systemctl enable --now slurmctld slurmd
+scontrol ping
 sinfo -Nel
+scontrol show node "$(hostname -s)"
 sudo slurmd -G
 bash scripts/check-slurm.sh
 ```
+
+## 4. Ubuntu 24.04 からの移行準備
+
+本文書では Ubuntu 24.04 から 26.04 への OS アップグレード手順そのものは扱いません。OS 更新を伴う移行では、事前に次の準備と方針を整えてから作業してください。
+
+- OS 更新の前に、サーバー全体の外部バックアップを取得し、十分な保守窓と切り戻しを含む復旧計画を用意する。
+- 利用者へ新規ジョブ投入の停止を依頼し、`squeue` で実行中および保留中のジョブが空であることを確認する。
+- 既存の会計 DB と `StateSaveLocation` などの state ディレクトリは削除せず保持する。
+- Slurm が同じバージョンであっても、Ubuntu 26.04 向けの `.deb` パッケージを 26.04 ビルダーで再構築する。
+- Slurm パッケージの更新は、SchedMD 標準手順に従い `slurmdbd` を先に更新する DBD-first の順序で別途手動実施する。
+- Slurm-web と Hub の更新および再構成は、Slurm 本体の移行とは切り離して別途実施する。
 
 ## 5. 資源配分・FairShare・稼働確認
 

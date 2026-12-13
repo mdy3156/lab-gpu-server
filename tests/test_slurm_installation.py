@@ -19,34 +19,39 @@ class SlurmInstallationTest(unittest.TestCase):
         systemctl = self.bin / "systemctl"
         systemctl.write_text("""#!/bin/sh
 case "$1" in
-    show) if [ "$5" = slurmctld.service ]; then echo "$EXEC_START"; fi ;;
+    show) if [ "$5" = slurmctld.service ]; then echo "$EXEC_START"
+          else echo "{ path=/usr/sbin/${5%.service} ; }"
+          fi ;;
     is-active) exit 3 ;;
     *) exit 99 ;;
 esac
 """)
         systemctl.chmod(0o755)
 
-    def check(self, executable=None, conf="/etc/slurm/slurm.conf"):
+    def check(self, executable="/usr/sbin/slurmctld", conf="/etc/slurm/slurm.conf"):
         start = f"{{ path={executable} ; argv[]={executable} -D ; }}" if executable else ""
         env = dict(os.environ, PATH=str(self.bin), EXEC_START=start, SLURM_CONF=conf)
         return subprocess.run(["/bin/bash", CHECK], env=env, capture_output=True, text=True)
 
-    def test_package_unit_and_fresh_install(self):
-        for executable in (None, "/usr/sbin/slurmctld"):
-            with self.subTest(executable=executable):
-                result = self.check(executable)
-                self.assertEqual(result.returncode, 0, result.stderr)
+    def test_native_units(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_controller_unit(self):
+        result = self.check(None)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("slurmctld.service", result.stderr)
 
     def test_old_controller_unit_and_shadowed_client(self):
         client = self.bin / "scontrol"
         client.write_text("#!/bin/sh\nexit 99\n")
         client.chmod(0o755)
         result = self.check("/opt/slurm/22.05.2/sbin/slurmctld")
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 1)
         self.assertIn(str(client), result.stderr)
         self.assertIn("/opt/slurm/22.05.2/sbin/slurmctld", result.stderr)
 
     def test_alternate_config(self):
         result = self.check(conf="/opt/slurm/22.05.2/etc/slurm.conf")
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 1)
         self.assertIn("/opt/slurm/22.05.2/etc/slurm.conf", result.stderr)

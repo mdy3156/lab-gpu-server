@@ -33,7 +33,8 @@ class SlurmWebTest(unittest.TestCase):
                 self.assertNotIn("Authorization", res.headers)
                 return res.status, res.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.read()
+            with error:
+                return error.code, error.read()
 
     def test_authenticated_dashboard(self):
         for path in ("/", "/api/clusters", "/hardware/"):
@@ -48,7 +49,8 @@ class SlurmWebTest(unittest.TestCase):
         }).encode()
         with self.assertRaises(urllib.error.HTTPError) as redirect:
             self.browser.open(urllib.request.Request(login, data=data, headers={"Origin": self.base.removesuffix("/status")}), timeout=15)
-        self.assertEqual(redirect.exception.code, 303)
+        with redirect.exception as response:
+            self.assertEqual(response.code, 303)
         status, html = self.request("/")
         self.assertEqual(status, 200)
         self.assertIn(b'href="/status/hardware/"', html)

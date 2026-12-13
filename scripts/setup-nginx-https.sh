@@ -35,9 +35,10 @@ fi
 exec 9>/run/lab-nginx.lock
 flock -x 9
 
-echo "==> Installing Nginx"
-apt update
-apt install -y nginx openssl
+command -v nginx >/dev/null && command -v openssl >/dev/null || {
+  echo "Install nginx and openssl first." >&2
+  exit 1
+}
 
 if [[ ${LAB_SERVER_CREATE_SELF_SIGNED} == 1 && ! -e $LAB_SERVER_TLS_CERT && ! -e $LAB_SERVER_TLS_KEY ]]; then
   echo "==> Creating self-signed TLS certificate for ${LAB_SERVER_NAME}"

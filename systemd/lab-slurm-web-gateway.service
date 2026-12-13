@@ -3,14 +3,22 @@ Description=Slurm-web 8 gateway for Nginx
 Requires=lab-slurm-web-agent.service
 After=lab-slurm-web-agent.service
 PartOf=lab-slurm-web-agent.service
+JoinsNamespaceOf=lab-slurm-web-agent.service
 
 [Service]
 Type=notify
-NotifyAccess=all
-# The root Podman launcher and the unprivileged socket owner differ.
-ExecStartPre=/usr/bin/install -d -o slurm-web -g www-data -m 0750 /run/lab-slurm-web
-ExecStart=/bin/bash /etc/lab-server/portal/run-slurm-web gateway
-ExecStop=/usr/bin/podman stop --ignore lab-slurm-web-gateway
+User=slurm-web
+Group=www-data
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+RuntimeDirectory=lab-slurm-web
+RuntimeDirectoryMode=0750
+LoadCredential=jwt.key:/etc/lab-server/slurm-web-keys/jwt.key
+LoadCredential=session.key:/etc/lab-server/slurm-web-keys/session.key
+ExecStart=/usr/bin/gunicorn --no-control-socket --chdir /usr/share/slurm-web/wsgi/gateway --bind unix:/run/lab-slurm-web/gateway.sock --umask 0o117 slurm-web-gateway:application
 Restart=on-failure
 
 [Install]

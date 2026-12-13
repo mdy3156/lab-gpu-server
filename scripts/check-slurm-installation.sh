@@ -18,6 +18,9 @@ for unit in slurmctld slurmd slurmdbd; do
     command_line=$(systemctl show -p ExecStart --value "$unit.service")
     if [[ $command_line =~ path=([^[:space:];]+) ]]; then
         check_path "$unit.service" "${BASH_REMATCH[1]}" "/usr/sbin/$unit"
+    else
+        echo "$unit.service: ExecStart を確認できません。" >&2
+        conflict=1
     fi
 done
 check_path SLURM_CONF "${SLURM_CONF:-$conf}" "$conf"
@@ -29,5 +32,5 @@ if (( ! conflict )) && systemctl is-active --quiet slurmctld; then
 fi
 if (( conflict )); then
     echo '既存の Slurm と ネイティブパッケージ版の参照先が異なります。' >&2
-    exit 2
+    exit 1
 fi

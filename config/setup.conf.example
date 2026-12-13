@@ -1,5 +1,5 @@
 # Installed once in /etc/lab-server/setup.conf. Use literal values without shell quotes.
-# auto also manages Slurm when the dashboard requires a newer release.
+# auto configures a new cluster or registers SLURM_USERS. Packages must already be installed.
 MANAGE_HUB=yes
 MANAGE_SLURM=auto
 MANAGE_WEB=yes
@@ -11,8 +11,6 @@ PORTAL_USERS=
 # to the university VPN. Unnecessary when Nginx already enforces that ACL.
 PORTAL_VPN_8443_CONFIRMED=no
 SLURM_USERS=
-# Optional root-controlled offline cache of pinned native Slurm deb bundles.
-# SLURM_PACKAGE_DIR=/var/lib/lab-server/slurm-debs
 SSH_USERS=
 ENABLE_SSH=no
 # Empty values reuse the existing web settings / Nginx vhost and TLS paths.

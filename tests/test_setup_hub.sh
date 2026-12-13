@@ -2,10 +2,11 @@
 # Exercise the installer with a real Hub, proxy and SQLite in a disposable container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-docker run --rm -i -v "$PWD:/src:ro" ubuntu:24.04 bash -se <<'CONTAINER'
+docker run --rm -i -v "$PWD:/src:ro" ubuntu:26.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends python3 ca-certificates >/dev/null
+apt-get install -y --no-install-recommends python3-venv ca-certificates curl nodejs npm sudo >/dev/null
+npm install -g configurable-http-proxy@4
 mkdir -p /root/mock /run/systemd/system /etc/systemd/system
 export PATH=/root/mock:$PATH
 cat > /root/mock/systemctl <<'MOCK'
@@ -43,6 +44,10 @@ MOCK
 printf '#!/bin/sh\ncat /root/jobs\n' > /root/mock/squeue
 printf '#!/bin/sh\necho normal\n' > /root/mock/sacctmgr
 printf '#!/bin/sh\nexit 0\n' > /root/mock/sinfo
+printf '#!/bin/sh\necho "slurm 26.11.0"\n' > /root/mock/scontrol
+for cmd in apt apt-get npm pip podman; do
+    printf '#!/bin/sh\ntouch /root/package-mutation\nexit 17\n' > "/root/mock/$cmd"
+done
 chmod 755 /root/mock/*
 touch /root/jobs
 cd /src
@@ -55,6 +60,11 @@ setup >/root/standalone.log
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
 test ! -e /opt/lab-server/requirements.txt && test -e /opt/lab-server/config/lab-server.toml
 sed -i '/^MANAGE_HUB=no$/d' /etc/lab-server/setup.conf
+if setup >/root/missing.log 2>&1; then exit 1; fi
+grep -q 'Prepare the Hub virtual environment' /root/missing.log
+test ! -e /run/fixture-hub
+python3 -m venv /opt/lab-server/venv
+/opt/lab-server/venv/bin/python -m pip install -r /src/requirements.txt >/dev/null
 setup > /root/install.log 2>&1 || { cat /root/install.log /root/hub.log; exit 1; }
 db=/opt/lab-server/state/jupyterhub.sqlite
 test -s "$db"
@@ -63,6 +73,16 @@ secret=$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)
 setup > /root/repeat.log
 grep -q 'Hub 更新=0' /root/repeat.log
 test "$pid" = "$(cat /run/fixture-hub)"
+mkdir -p /var/lib/lab-server
+touch /var/lib/lab-server/slurm-upgrade-in-progress
+if setup >/root/partial.log 2>&1; then exit 1; fi
+grep -q 'Interrupted migration' /root/partial.log
+rm /var/lib/lab-server/slurm-upgrade-in-progress
+test "$pid" = "$(cat /run/fixture-hub)"
+sed -i 's/^jupyterhub==.*/jupyterhub==5.3.0/' /opt/lab-server/state/setup-hub.sha256
+setup >/root/runtime.log
+grep -q 'Hub 更新=1' /root/runtime.log
+test "$pid" != "$(cat /run/fixture-hub)"
 # Change a dependency to trigger an update, then edit the reviewed configuration
 # during the stop. The previous Hub must restart with the operator's edit intact.
 echo '# trigger update' >> /opt/lab-server/requirements.txt
@@ -78,15 +98,16 @@ if setup >/root/busy.log 2>&1; then exit 1; fi
 grep -q '123 tester RUNNING' /root/busy.log
 test "$pid" = "$(cat /run/fixture-hub)"
 : >/root/jobs
-# Fail a package operation after the snapshot and verify that recovery restarts the old Hub.
+# Fail service activation after the snapshot and verify that recovery restarts the old Hub.
 echo '# previous dependency set' >> /opt/lab-server/requirements.txt
-printf '#!/bin/sh\nexit 17\n' >/root/mock/apt-get
-chmod 755 /root/mock/apt-get
+sed -i '/^  enable|start)/a\    if [[ $1 == enable && -e /root/fail-start ]]; then rm /root/fail-start; exit 17; fi' /root/mock/systemctl
+touch /root/fail-start
 if setup >/root/rollback.log 2>&1; then exit 1; fi
 test "$pid" != "$(cat /run/fixture-hub)"
 test "$secret" = "$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)"
 test -s "$db"
 grep -qxF '# local setting' /opt/lab-server/config/lab-server.toml
 curl --noproxy '*' -fsS --retry 10 --retry-connrefused http://127.0.0.1:8000/hub/health
+test ! -e /root/package-mutation
 echo 'Hub install, repeat, busy session guard and rollback passed.'
 CONTAINER

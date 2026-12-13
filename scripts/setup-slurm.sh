@@ -26,14 +26,7 @@ flock -x 8
 live=/etc/slurm
 [[ -z ${SLURM_CONF:-} || ${SLURM_CONF} == "$live/slurm.conf" ]] ||
     die "SLURM_CONF が別のクラスタを指定しています。このサーバーの構成を確認してください。"
-pkg=$root/scripts/slurm-packages.sh
-[[ -f $backup/slurm-packages/ready ]] || "$pkg" stage "$backup"
-if ! "$pkg" ready; then
-    # Staging can take a long time. Recheck before the package and DB cutover.
-    LAB_SERVER_CONFIG=$1 python3 "$root/scripts/generate-slurm-config-single-node.py" --check-gpus
-fi
-"$pkg" apply "$backup"
-"$pkg" ready || die "期待する Slurm パッケージを確認できません。"
+bash "$root/scripts/check-prerequisites.sh" slurm
 getent passwd slurm >/dev/null || adduser --system --no-create-home --group slurm
 deploy=$root/scripts/deploy-slurm-config.sh
 units=(munge mariadb slurmdbd slurmctld slurmd)
@@ -54,37 +47,7 @@ empty_queue() {
     [[ -z "$jobs" ]] || die "既存ジョブを保護するため移行を見送りました。キューが空いたときに再実行してください。
 $jobs"
 }
-packages=()
-required=(munge mariadb-server)
-[[ -x /usr/bin/mail ]] || required+=(bsd-mailx)
-for package in "${required[@]}"; do
-    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || :) != installed ]]; then
-        packages+=("$package")
-    fi
-done
-if (( ${#packages[@]} )); then
-    if active slurmctld; then empty_queue; fi
-    echo "追加するパッケージ: ${packages[*]}"
-    if [[ ! -x /usr/bin/mail && ! -x /usr/sbin/sendmail ]]; then
-        echo "メール配送の初期設定はローカルのみです。"
-    fi
-    confirm "apt の変更内容を確認して導入しますか?"
-    apt-get update
-    apt-get -s --no-remove --no-upgrade install "${packages[@]}" > "$backup/slurm-apt-plan"
-    if grep -E '^Inst (slurm|libslurm|munge|mariadb|mysql)[^ ]* \[' "$backup/slurm-apt-plan"; then
-        die "既存デーモンのパッケージ更新が必要です。メンテナンス時に版の移行を確認してください。"
-    fi
-    if [[ ! -x /usr/sbin/sendmail ]] && ! dpkg-query -W -f='${db:Status-Status}' postfix 2>/dev/null | grep -qx installed; then
-        echo 'postfix postfix/main_mailer_type select Local only' | debconf-set-selections
-    fi
-    DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --no-upgrade install "${packages[@]}"
-fi
 LAB_SERVER_CONFIG=$1 python3 "$root/scripts/generate-slurm-config-single-node.py" "$candidate"
-legacy_pending=$("$root/scripts/migrate-prefix-slurm.sh" pending)
-if [[ -n $("$pkg" pending) || -n $legacy_pending ]]; then
-    # Keep submissions closed while setup deploys and checks Web and Hub.
-    sed -i -E '/^PartitionName=/{s/(^|[[:space:]])State=[^[:space:]]+/ /; s/$/ State=INACTIVE/;}' "$candidate/slurm.conf"
-fi
 
 # Existing custom databases, state directories and controller identities stay with their site.
 conf_value() {
@@ -353,12 +316,7 @@ if [[ -s "$commands" ]]; then
     if [[ -n "$existing_db" && ! -f "$backup/slurm-accounting.sql" ]]; then
         dump_accounting
     fi
-    if [[ -n $("$pkg" pending) ]]; then
-        # Until Web also succeeds the accounting rollback must discard no new accepted writes.
-        install -m0600 "$commands" "$backup/slurm-accounting-pending"
-    else
-        sacctmgr -i < "$commands"
-    fi
+    sacctmgr -i < "$commands"
 fi
 systemctl enable --now slurmctld slurmd
 for attempt in {1..30}; do
@@ -368,7 +326,6 @@ for attempt in {1..30}; do
         ping=$(scontrol ping) && [[ $ping == *' is UP'* ]]; then
         printf '%s\n' "$ping"
         sinfo -Nel
-        if [[ -n $legacy_pending ]]; then touch "$legacy_pending/legacy-slurm/new-core-ready"; fi
         exit 0
     fi
     (( attempt < 30 )) || die "ノードが GPU 3 枚で利用可能になりません。状態・Reason と journalctl -u slurmd を確認してください: $registration"

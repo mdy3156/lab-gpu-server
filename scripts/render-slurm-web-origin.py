@@ -8,6 +8,7 @@ import socket
 import sys
 
 INCLUDE = "include /etc/nginx/lab-server.d/*.conf;"
+DISABLED_HUB = "return 404; # MANAGE_HUB=no"
 
 
 def fail(detail):
@@ -41,9 +42,14 @@ def apply(config, candidate):
             (location_acl if len(scopes) == 2 else server_acl).append(f"{verb} {argument};")
             rendered.append(raw)
             continue
-        if (expected or "").startswith("proxy_pass ") and line in {
-                "proxy_pass http://localhost:8000;", "proxy_pass http://127.0.0.1:8000;"}:
-            raw, line = "        " + expected, expected
+        if (expected or "").startswith("proxy_pass "):
+            if raw.strip() == DISABLED_HUB or line in {
+                    "proxy_pass http://localhost:8000;", "proxy_pass http://127.0.0.1:8000;"}:
+                raw, line = "        " + expected, expected
+            if line == expected and os.getenv("MANAGE_HUB", "yes") == "no":
+                # Keep the nested /status/ redirects, never forward other
+                # requests to an unverified listener on a shared machine.
+                raw = "        " + DISABLED_HUB
         if line != expected:
             fail(f"Customized Hub configuration at {config}.")
         expected = next(wanted, None)

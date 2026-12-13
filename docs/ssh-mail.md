@@ -160,7 +160,7 @@ bash scripts/check-slurm-gpu-isolation.sh
 
 大学の中継条件が決まるまではローカル配送に限る。新規ホストでは `bsd-mailx` の依存関係で MTA が導入される場合がある。インストール前に既存 MTA を確認し、Postfix を新設するときは「Local only」を選ぶ。`inet_interfaces = loopback-only` は受信側の制限なので、送信先の制限は別途確認する。
 
-Slurm テンプレートでは `CliFilterPlugins=cli_filter/user_defaults` を有効化し、各利用者が `~/.slurm/defaults` に一度設定するだけでジョブの既定メール通知先を利用できるようにします（[利用者向けの設定手順](usage.md#メール通知を一度だけ設定する)）。既存環境へ導入する場合は、`CliFilterPlugins` に設定済みの既存プラグインを残したままカンマ区切りで `cli_filter/user_defaults` を追加し、通常の段階適用と Slurm の再構成を行ってください。Ubuntu 24.04 環境では `dpkg -S "*/cli_filter_user_defaults.so"` を実行することで、Slurm 26.11.0 の `slurm-smd` パッケージが同プラグインを提供していることを確認できます（[Slurm の公式仕様](https://slurm.schedmd.com/cli_filter_plugins.html)）。なお、各個人の `~/.slurm/defaults` は利用者自身が管理する設定ファイルであるため、setup 処理や管理者側で上書きしない運用とします。
+Slurm テンプレートでは `CliFilterPlugins=cli_filter/user_defaults` を有効化し、各利用者が `~/.slurm/defaults` に一度設定するだけでジョブの既定メール通知先を利用できるようにします（[利用者向けの設定手順](usage.md#メール通知を一度だけ設定する)）。既存環境へ導入する場合は、`CliFilterPlugins` に設定済みの既存プラグインを残したままカンマ区切りで `cli_filter/user_defaults` を追加し、通常の段階適用と Slurm の再構成を行ってください。Ubuntu 26.04 環境では `dpkg -S "*/cli_filter_user_defaults.so"` を実行することで、Slurm 26.11.0 の `slurm-smd` パッケージが同プラグインを提供していることを確認できます（[Slurm の公式仕様](https://slurm.schedmd.com/cli_filter_plugins.html)）。なお、各個人の `~/.slurm/defaults` は利用者自身が管理する設定ファイルであるため、setup 処理や管理者側で上書きしない運用とします。
 
 Slurm 26.11.0 のテスト利用者が `~/.slurm/defaults` を一度設定し、次の `sbatch` で `MailUser` および `MailType` が設定されることを確認しました。 本番では、SSH と JupyterHub から投入したジョブの属性と、大学メールでの受信を確認してください。
 
@@ -260,4 +260,4 @@ sudo systemctl restart postfix
 - Slurm `sbatch`: https://slurm.schedmd.com/sbatch.html
 - Postfix `SASL_README`: https://www.postfix.org/SASL_README.html
 
-自動導入の回の `access/` にある `user-UID.conf` は上書き前のスライス設定で、上書き前がなければ新規作成分のみを取り外して `daemon-reload` と再ログインを行ってください。`access/postfix` は既存時、`access/pre-relay` はパッケージ準備後でリレー設定を書き換える前の退避であり、実メールはユーザーが設定したアドレスでローカルと大学メールの受信を現地確認してください。
+Ubuntu 26.04 環境では、セットアップを実行する前に管理者が別途パッケージを導入しておく必要がある。SSH には `openssh-server` が必要になる。`SMTP_HOST` を使う場合は `postfix`、`bsd-mailx`、`ca-certificates` を入れ、SASL 認証を使うなら `libsasl2-modules` も加える。SSH 制限を上書きする前の設定は該当回のバックアップ内にある `access/user-UID.conf` へ、リレー設定を適用する前の設定は `access/postfix/` へ退避される。初回適用で新規作成されたファイルは退避元が存在しないため、元に戻す際は対象ファイルの削除とサービス再読み込みが必要になる点に注意したい。本番環境での実操作やメール配送は未検証のため、適用後は設定反映と送達を別途確認する。

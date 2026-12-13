@@ -6,9 +6,15 @@ PartOf=lab-slurmrestd.service
 
 [Service]
 Type=notify
-NotifyAccess=all
-ExecStart=/bin/bash /etc/lab-server/portal/run-slurm-web agent
-ExecStop=/usr/bin/podman stop --ignore lab-slurm-web-agent
+User=slurm-web
+Group=slurm-web
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+LoadCredential=jwt.key:/etc/lab-server/slurm-web-keys/jwt.key
+ExecStart=/usr/bin/gunicorn --no-control-socket --chdir /etc/lab-server/portal --bind 127.0.0.1:5012 agent_wsgi:application
 Restart=on-failure
 
 [Install]

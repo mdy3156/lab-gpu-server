@@ -155,6 +155,18 @@ class HubTests(unittest.TestCase):
             self.assertTrue(marker.exists())
             self.assertEqual(json.loads(kernel.read_text())["argv"][0],
                              str(home / ".venvs/jupyter-default/bin/python"))
+            # Preserve a pre-OS-upgrade venv whose Python symlink now resolves
+            # to the new system interpreter, or no longer resolves at all.
+            old = marker.parent / "pyvenv.cfg"
+            old.write_text("version = 3.9.18\n")
+            kernel.unlink()
+            for broken in (False, True):
+                if broken:
+                    (marker.parent / "bin/python").unlink()
+                self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+                self.assertEqual(old.read_text(), "version = 3.9.18\n")
+                self.assertTrue(marker.exists())
+                self.assertFalse(kernel.exists())
 
 
 if __name__ == "__main__":

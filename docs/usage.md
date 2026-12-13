@@ -35,6 +35,8 @@ JupyterHub のサーバーは **`normal`** QoS で起動します。選択可能
 source ~/.venvs/jupyter-default/bin/activate
 ```
 
+Ubuntu 26.04 の Python 3.14 へ移行する前は、現在のユーザ仮想環境で導入済みパッケージの一覧を `pip freeze` などで記録し、旧仮想環境を別名で保管しておくと安全である。移行後は新しい Python 3.14 で仮想環境を作り直し、記録した一覧からパッケージを再導入する。既存の仮想環境を誤って壊さないため、`bin/ensure-user-venv` は `~/.venvs/jupyter-default` などの対象パスやシンボリックリンクが既に存在する場合、`pyvenv.cfg` のバージョンとサーバ側 Python のマイナーバージョンを照合する。実行ファイルが欠けている場合やマイナーバージョンが一致しない場合は、リンク切れの状態であっても上書きを行わず警告を出して処理を終了する。
+
 ### 終了時の注意（重要）
 
 > **GPU が idle（使用率 0%）でも、Jupyter サーバーが起動している間は GPU・CPU・メモリが割当済みになります。**
@@ -69,7 +71,7 @@ mail-type=END,FAIL
 
 一度保存しておけば、以後は SSH からの `sbatch`・`salloc`・`srun` で新しく作る割当にも、同じ Linux ユーザーで `sbatch` する JupyterHub にも自動で適用されます。JupyterHub ではセル単位ではなく、セッションのジョブ単位で通知が届きます。開始や再キューの通知も必要な場合は、`mail-type` に `BEGIN` や `REQUEUE` を追加できます。
 
-今回だけ別のアドレスに送りたいときは、実行時に `--mail-user` を指定します。なお、Slurm 23.11.4（`cli_filter/user_defaults`）では `--mail-type` を指定すると既定イベントへの追加になり、`--mail-type=NONE` を指定しても設定済みイベントは消えません。将来の新規ジョブの通知をオフにしたい場合は、`~/.slurm/defaults` から `mail-type` 行を取り除いてください（投入済みジョブの設定は変わりません）。
+ジョブ単位で通知先を指定したい場合は、`sbatch --mail-user=student@example.invalid script.sh` のように `--mail-user` オプションを付ける。既定の通知イベントは `slurm/user-defaults.example` などの設定例や各ユーザの設定ファイルで確認でき、`mail-type=END,FAIL` のように定義される。Slurm 26.11 で既定のイベント設定がコマンド指定によってどのように上書きされるかは未検証のため断定できない。通知イベントを確実に制御したい場合は、`--mail-type` を明示的に指定したうえで `scontrol show job` などで実際の反映内容を確認する。
 
 ## 4. SSH からの Slurm ジョブ実行例
 

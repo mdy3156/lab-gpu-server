@@ -2,7 +2,7 @@
 # Verify configuration on actual Postfix without sending mail outside the fixture.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-docker run --rm -i -v "$PWD:/src:ro" ubuntu:24.04 bash -se <<'CONTAINER'
+docker run --rm -i -v "$PWD:/src:ro" ubuntu:26.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends postfix bsd-mailx ca-certificates >/dev/null

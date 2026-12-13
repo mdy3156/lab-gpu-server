@@ -1,135 +1,60 @@
 #!/usr/bin/env bash
-# Installation and rollback in a disposable Noble host with a simulated supervisor.
+# Installation and rollback in a disposable Ubuntu 26.04 container with systemd.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Use the six audited native SchedMD .debs built by scripts/build-slurm-packages.sh.
-# LAB_TEST_WEB_CONTAINER is an optional prewarmed disposable container with /src:ro.
+# LAB_TEST_WEB_CONTAINER is an optional prewarmed disposable systemd container with /src:ro.
 debs=$(realpath "${LAB_TEST_SLURM_DEBS_DIR:?Set LAB_TEST_SLURM_DEBS_DIR to the pinned Slurm .deb directory}")
-if [[ -n ${LAB_TEST_WEB_CONTAINER:-} ]]; then
-    docker exec "$LAB_TEST_WEB_CONTAINER" mkdir -p /fixture-debs
-    docker cp "$debs/." "$LAB_TEST_WEB_CONTAINER:/fixture-debs"
-    launch=(docker exec -i "$LAB_TEST_WEB_CONTAINER" bash -se)
-else
-    launch=(docker run --rm --privileged -i -v "$PWD:/src:ro" -v "$debs:/fixture-debs:ro" ubuntu:24.04 bash -se)
+fixture=${LAB_TEST_WEB_CONTAINER:-}
+if [[ -z $fixture ]]; then
+    image=$(docker build -q - <<'IMAGE'
+FROM ubuntu:26.04
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv procps
+IMAGE
+)
+    fixture=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
+        -e container=docker -v "$PWD:/src:ro" "$image" /sbin/init)
+    trap 'docker rm -f "$fixture" >/dev/null' EXIT
 fi
-"${launch[@]}" <<'CONTAINER'
+docker exec "$fixture" mkdir -p /fixture-debs
+docker cp "$debs/." "$fixture:/fixture-debs"
+docker exec -i "$fixture" bash -se <<'CONTAINER'
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 trap 'echo "Disposable web fixture failed at line $LINENO: $BASH_COMMAND" >&2' ERR
-trap 'rc=$?; if (( rc )); then tail -n 100 /root/fixture-*.log /root/backups/web/run.*/health.log 2>/dev/null || :; fi' EXIT
+trap 'rc=$?; if (( rc )); then tail -n 40 /root/*.log /root/backups/web/run.*/health.log 2>/dev/null || :; journalctl -n 80 --no-pager; fi' EXIT
+for _ in {1..100}; do [[ -S /run/systemd/private ]] && break; sleep 0.1; done
+state=$(systemctl is-system-running --wait || :)
+[[ $state == running || $state == degraded ]]
 apt-get update -qq
-apt-get install -y --no-install-recommends mariadb-server munge ca-certificates curl python3-requests openssl nginx podman xz-utils >/root/fixture-apt.log 2>&1
-packages=()
+apt-get install -y --no-install-recommends dbus mariadb-server munge ca-certificates curl python3-requests openssl nginx \
+    patch nodejs npm sysstat python3-pamela python3-tornado python3-jwt gunicorn >/root/fixture-apt.log 2>&1
+curl -fsSL https://pkgs.rackslab.io/keyring.asc -o /etc/apt/keyrings/rackslab.asc
+echo 'deb [signed-by=/etc/apt/keyrings/rackslab.asc,2C7C5647ED8480198868C40273BD702ABF0CF2F8] https://pkgs.rackslab.io/deb ubuntu26.04 main slurmweb-8' >/etc/apt/sources.list.d/rackslab.list
+apt-get update -qq
+packages=(slurm-web-{agent,gateway}=8.0.0-1.ubuntu2604)
 for name in slurm-smd{,-client,-slurmctld,-slurmdbd,-slurmd,-slurmrestd}; do
     candidates=(/fixture-debs/"${name}_"*_amd64.deb)
     [[ ${#candidates[@]} == 1 && -f ${candidates[0]} ]]
     packages+=("${candidates[0]}")
 done
 apt-get install -y --no-install-recommends "${packages[@]}" >>/root/fixture-apt.log 2>&1
+systemctl disable --now slurm-web-agent slurm-web-gateway nginx
+bash /src/scripts/build-slurm-web-ui.sh >/root/fixture-ui.log 2>&1
+sha256sum /var/lib/dpkg/status /etc/apt/sources.list.d/rackslab.list >/root/installed
 install -d -m0700 /root/backups
-mkdir -p /mock/services /opt/lab-server /etc/containers/containers.conf.d
-cp -a /src/{scripts,systemd} /opt/lab-server/
+mkdir -p /mock /opt/lab-server
+cp -a --no-preserve=ownership /src/{scripts,systemd} /opt/lab-server/
 export PATH=/mock:$PATH
 export PORTAL_ADMINS=configuredadmin PORTAL_VPN_8443_CONFIRMED=yes
-# The outer disposable container may not delegate a writable cgroup subtree.
-printf '[containers]\ncgroups = "disabled"\n' >/etc/containers/containers.conf.d/99-fixture.conf
-getent passwd slurm-web >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin slurm-web
+# Inject only the Nginx failures under test. PID 1 manages all services.
 cat > /mock/systemctl <<'MOCK'
 #!/bin/bash
-set -e
-action=$1; shift
-while [[ ${1:-} == --* ]]; do shift; done
-if [[ $# -gt 1 && ( $action == stop || $action == disable ) ]]; then
-    for unit in "$@"; do "$0" "$action" "$unit"; done
-    exit
+if [[ $2 == nginx || $2 == nginx.service ]]; then
+    if [[ $1 == restart && ${FIXTURE_FAIL_NGINX_RESTART:-} == yes ]]; then exit 1; fi
+    if [[ $1 == reload-or-restart && ${FIXTURE_FAIL_NGINX_RELOAD:-} == yes ]]; then exit 1; fi
 fi
-unit=${1:-}
-[[ $unit != nginx ]] || unit=nginx.service
-pidfile=/mock/services/pid-$unit
-definition=/etc/systemd/system/$unit
-property() { sed -n "s/^$1=//p" "$definition"; }
-stop() {
-    if [[ $unit == nginx.service && -s /run/nginx.pid ]]; then
-        nginx -s stop
-        for _ in {1..100}; do [[ -s /run/nginx.pid ]] || break; sleep 0.1; done
-    fi
-    # Mirror PartOf/After ordering so the gateway drops the agent network before removal.
-    case $unit in
-        lab-slurmrestd.service) "$0" stop lab-slurm-web-agent.service ;;
-        lab-slurm-web-agent.service) "$0" stop lab-slurm-web-gateway.service ;;
-    esac
-    if [[ -f $pidfile ]]; then
-        if [[ -f $definition ]]; then
-            read -ra stop_cmd <<< "$(property ExecStop)"
-            if (( ${#stop_cmd[@]} )); then "${stop_cmd[@]}"; fi
-        fi
-        kill "$(cat "$pidfile")" 2>/dev/null || :
-        rm -f "$pidfile"
-        case $unit in
-            lab-slurm-web-agent.service|lab-slurm-web-gateway.service)
-                for _ in {1..100}; do
-                    podman container exists "${unit%.service}" || break
-                    sleep 0.1
-                done ;;
-        esac
-    fi
-    rm -f "/mock/services/active-$unit"
-}
-case $action in
- is-active|is-enabled)
-    state=${action#is-}
-    if [[ -e /mock/services/$state-$unit ]]; then echo "$state"; else echo inactive; exit 1; fi;;
- enable) touch "/mock/services/enabled-$unit";;
- disable) rm -f "/mock/services/enabled-$unit";;
- stop) stop;;
- start|restart|reload-or-restart)
-    if [[ $action == restart ]]; then
-        if [[ $unit == nginx.service && ${FIXTURE_FAIL_NGINX_RESTART:-} == yes ]]; then exit 1; fi
-        stop
-    fi
-    if [[ $unit == nginx.service ]]; then
-        if [[ $action == reload-or-restart && ${FIXTURE_FAIL_NGINX_RELOAD:-} == yes ]]; then exit 1; fi
-        if [[ -s /run/nginx.pid ]]; then nginx -s reload; else nginx; fi
-    elif [[ $unit == lab-status.service ]]; then
-        install -d -m0750 -g www-data /run/lab-status{,/resources}
-        echo 'old report contains other users jobs' >/run/lab-status/index.html
-        printf '%s\n' 'fixture report' 'CPU・RAM の実使用率' >/run/lab-status/resources/index.html
-        chgrp www-data /run/lab-status/resources/index.html
-        chmod 0640 /run/lab-status/resources/index.html
-    elif [[ -f $definition && ! -f $pidfile ]]; then
-        read -ra command <<< "$(property ExecStart)"
-        if (( ${#command[@]} )); then
-            user=$(property User); user=${user:-root}
-            group=$(property Group); group=${group:-$(id -gn "$user")}
-            rundir=$(property RuntimeDirectory)
-            if [[ -n $rundir ]]; then
-                mode=$(property RuntimeDirectoryMode)
-                install -d -m "${mode:-0755}" -o "$user" -g "$group" "/run/$rundir"
-            fi
-            read -ra pre <<< "$(property ExecStartPre)"
-            if (( ${#pre[@]} )); then
-                "${pre[@]}"
-                # systemd sets RuntimeDirectory ownership for ExecStart again.
-                if [[ -n $rundir ]]; then chown "$user:$group" "/run/$rundir"; fi
-            fi
-            mask=$(property UMask)
-            (umask "${mask:-0022}"; exec setpriv --reuid "$user" --regid "$group" --clear-groups "${command[@]}") \
-                >>"/root/fixture-${unit%.service}.log" 2>&1 9>&- &
-            echo $! >"$pidfile"
-            case $unit in
-                lab-slurm-web-agent.service)
-                    for _ in {1..100}; do
-                        if [[ $(podman inspect -f '{{.State.Running}}' lab-slurm-web-agent 2>/dev/null || :) == true ]]; then break; fi
-                        sleep 0.1
-                    done ;;
-                lab-slurmrestd.service|lab-portal.service)
-                    [[ $unit == lab-slurmrestd.service ]] && socket=/run/lab-slurmrestd/rest.sock || socket=/run/lab-portal/auth.sock
-                    for _ in {1..100}; do [[ -S $socket ]] && break; sleep 0.1; done ;;
-            esac
-        fi
-    fi
-    touch "/mock/services/active-$unit";;
-esac
+exec /usr/bin/systemctl "$@"
 MOCK
 chmod +x /mock/systemctl
 setup=(bash /src/scripts/setup-web.sh /root/backups)
@@ -150,9 +75,9 @@ useradd -m -G sudo labadmin
 useradd -m configuredadmin
 printf '%s\n' peer:fixturepass labadmin:fixturepass configuredadmin:fixturepass | chpasswd
 mkdir -p /etc/slurm
+getent passwd slurm >/dev/null || adduser --system --no-create-home --group slurm
 install -d -o slurm -g slurm /var/lib/slurm/slurmctld
-install -d -o munge -g munge /run/munge
-runuser -u munge -- munged
+systemctl start dbus munge mariadb
 cat >/etc/slurm/slurm.conf <<SLURM
 ClusterName=lab-gpu-server
 SlurmctldHost=$(hostname -s)
@@ -163,19 +88,24 @@ StateSaveLocation=/var/lib/slurm/slurmctld
 NodeName=$(hostname -s) CPUs=1 State=UNKNOWN
 PartitionName=all Nodes=ALL Default=YES State=UP
 SLURM
-service mariadb start
 mariadb </src/slurm/accounting.sql
 sed "s/\${node}/$(hostname -s)/g" /src/slurm/slurmdbd.conf.template > /etc/slurm/slurmdbd.conf
 chown slurm:slurm /etc/slurm/slurmdbd.conf
 chmod 0600 /etc/slurm/slurmdbd.conf
-slurmdbd
+systemctl start slurmdbd
 for _ in {1..30}; do sacctmgr -n show cluster >/dev/null 2>&1 && break; sleep 1; done
 sacctmgr -i add cluster lab-gpu-server
 sacctmgr -i add account lab
 for user in student peer labadmin configuredadmin; do sacctmgr -i add user "$user" account=lab; done
-slurmctld
+systemctl start slurmctld
 echo 'student:fixturepass' | chpasswd
 printf 'old:%s\n' "$(openssl passwd -apr1 fixturepass)" >/etc/nginx/lab-status.htpasswd
+# The status collector runs normally with one synthetic GPU on the CPU-only host.
+cat >/usr/local/bin/nvidia-smi <<'GPU'
+#!/bin/sh
+echo '<nvidia_smi_log><gpu><minor_number>0</minor_number><product_name>fixture GPU</product_name></gpu></nvidia_smi_log>'
+GPU
+chmod +x /usr/local/bin/nvidia-smi
 # Model a previous managed all-job gateway, then fail activation after the
 # candidate binds HTTPS so rollback must close rather than restore that gateway.
 install -d -m0755 /etc/lab-server
@@ -207,6 +137,7 @@ exec /usr/bin/curl "$@"
 MOCK_CURL
 chmod +x /mock/curl
 if FIXTURE_FAIL_8443_PROBE=yes "${setup[@]}" </dev/null >/root/pre-scoped-failure.log 2>&1; then exit 1; fi
+grep -Fq 'Expected the protected Slurm-web route on HTTPS 8443' /root/pre-scoped-failure.log
 grep -Fq 'Legacy dashboard access is closed' /root/pre-scoped-failure.log
 for _ in {1..30}; do
     [[ $("${tls[@]}" -o /dev/null -w '%{http_code}' https://localhost/status/) != 503 ]] || break
@@ -227,30 +158,55 @@ for _ in {1..30}; do
     sleep 0.1
 done
 [[ $("${tls[@]}" https://localhost:8443/status/hardware/) == 'legacy unscoped jobs' ]]
+# The last scoped release linked its units into /opt and used a managed launcher.
+sed -i 's/^pam-portal-v1$/pam-scoped-v2/' /etc/lab-server/web.conf
+launcher=/etc/lab-server/portal/run-slurm-web
+install -D -m0644 /dev/null "$launcher"
+sha256sum "$launcher" >>/etc/lab-server/web.sha256
+legacy_units=(lab-slurm-web-agent.service lab-slurm-web-gateway.service)
+for unit in "${legacy_units[@]}"; do
+    cat >"/opt/lab-server/systemd/$unit" <<'UNIT'
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/touch /run/stopped-%n
+[Install]
+WantedBy=multi-user.target
+UNIT
+    ln -s "/opt/lab-server/systemd/$unit" "/etc/systemd/system/$unit"
+    sha256sum "/etc/systemd/system/$unit" >>/etc/lab-server/web.sha256
+done
+systemctl daemon-reload
+systemctl enable --now "${legacy_units[@]}"
 if FIXTURE_FAIL_NGINX_RELOAD=yes FIXTURE_FAIL_NGINX_RESTART=yes "${setup[@]}" </dev/null >/root/pre-scoped-restart-failure.log 2>&1; then exit 1; fi
 grep -Fq 'Check the maintenance vhost before restarting Nginx' /root/pre-scoped-restart-failure.log
+test -f "$launcher"
+for unit in "${legacy_units[@]}"; do
+    test -f "/run/stopped-$unit"
+    test -L "/etc/systemd/system/$unit"
+    if systemctl is-active --quiet "$unit" || systemctl is-enabled --quiet "$unit"; then exit 1; fi
+done
 if systemctl is-active --quiet nginx.service; then exit 1; fi
 for port in 443 8443; do
     result=$("${tls[@]}" --max-time 2 -o /dev/null -w '%{http_code}' "https://localhost:$port/status/" 2>/dev/null || :)
     [[ $result == 000 ]]
 done
 echo 'Pre-scoped rollback stopped both listeners when the maintenance restart failed'
-# A failed podman run may leave a Created container. Only the pinned,
-# auto-removed dashboard container with the private key mount is disposable.
-agent=$(sed -n 's/^agent=//p' /src/slurm-web/run-slurm-web)
-foreign=$(podman create --rm --name lab-slurm-web-agent "$agent")
-if bash /src/slurm-web/run-slurm-web agent > /root/foreign.log 2>&1; then exit 1; fi
-grep -Fq 'Refusing to replace' /root/foreign.log
-podman rm "$foreign"
-stale=$(podman create --rm --name lab-slurm-web-agent \
-    --volume /etc/lab-server/slurm-web-keys/jwt.key:/jwt.key:ro "$agent")
-# Retry from maintenance without a Hub process, packages or environment.
+# Retry from maintenance with the preinstalled native packages.
 "${setup[@]}" </dev/null
-[[ $(podman inspect --format '{{.Id}}' lab-slurm-web-agent) != "$stale" ]]
+grep -Fxq pam-native-v3 /etc/lab-server/web.conf
+test ! -e "$launcher"
+for unit in "${legacy_units[@]}"; do
+    test ! -L "/etc/systemd/system/$unit"
+    systemctl is-active --quiet "$unit"
+    pid=$(systemctl show -p MainPID --value "$unit")
+    grep -aq /usr/bin/gunicorn "/proc/$pid/cmdline"
+    [[ $(readlink "/proc/$pid/ns/net") != $(readlink /proc/1/ns/net) ]]
+done
 runuser -u www-data -- curl -fsS --unix-socket /run/lab-slurm-web/gateway.sock http://localhost/status/config.json
 sha256sum -c /root/existing-tls
 scontrol -V
-podman ps --format '{{.Names}} {{.Image}}'
 tls=(curl -sS --cacert /etc/ssl/certs/lab.crt)
 hub_origin=https://localhost
 origin=https://localhost:8443
@@ -278,14 +234,14 @@ done
 ! grep -qi '^Access-Control-Allow-' /root/cors-headers
 [[ $("${tls[@]}" -b /root/jar -H "Origin: $hub_origin" -X OPTIONS -o /dev/null -w '%{http_code}' "$base/api/clusters") == 405 ]]
 
-expect_denied() {
+expect_status() {
     local code
     for _ in {1..30}; do
         code=$(curl -sS --cacert /etc/ssl/certs/lab.crt -b /root/jar -o /dev/null -w '%{http_code}' "$1")
-        [[ $code != 403 ]] || return 0
+        [[ $code != "$2" ]] || return 0
         sleep 0.1
     done
-    echo "$1: expected 403, got $code" >&2
+    echo "$1: expected $2, got $code" >&2
     return 1
 }
 "${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; c=json.load(sys.stdin); assert (c["API_SERVER"], c["VERSION"]) == ("https://localhost:8443/status", "8.0.0")'
@@ -295,7 +251,7 @@ asset=$(sed -n 's/.*<script [^>]*src="\([^"]*\)".*/\1/p' /root/index)
 [[ $asset == /status/assets/*.js ]]
 "${webcurl[@]}" "$origin$asset" >/root/bundle
 grep -Fq 'api/pam/session' /root/bundle
-"${webcurl[@]}" "$base/hardware/" | grep -qx 'fixture report'
+"${webcurl[@]}" "$base/hardware/" | grep -F 'CPU・RAM の実使用率'
 /usr/bin/python3 /src/tests/fixtures/web_job_actions.py
 for user in student labadmin; do
     LAB_STATUS_TEST_URL="$base" LAB_STATUS_TEST_CA=/etc/ssl/certs/lab.crt \
@@ -303,7 +259,7 @@ for user in student labadmin; do
         /usr/bin/python3 -m unittest discover -s /src/tests -p test_slurm_web.py -v
 done
 test ! -e /etc/nginx/lab-status-vpn-allow.conf
-test ! -e /etc/apt/sources.list.d/rackslab.sources
+sha256sum -c /root/installed
 sha256sum "$hub" /etc/nginx/{lab-server.d/status.conf,conf.d/lab-slurm-web.conf} >/root/preflight-config
 if PORTAL_VPN_8443_CONFIRMED=no bash /src/scripts/setup-web.sh --preflight >/root/preflight-no-vpn.log 2>&1; then exit 1; fi
 grep -Fq 'TCP 8443 requires' /root/preflight-no-vpn.log
@@ -318,7 +274,7 @@ rm /etc/nginx/conf.d/conflicting-8443.conf
 echo 'allow 127.0.0.2/32;' >/etc/nginx/lab-status-vpn-allow.conf
 "${setup[@]}" </dev/null
 for path in / /api/clusters /hardware/; do
-    expect_denied "$base$path"
+    expect_status "$base$path" 403
 done
 printf '%s\n' 'allow 127.0.0.1/32;' 'allow ::1/128;' >/etc/nginx/lab-status-vpn-allow.conf
 "${setup[@]}" </dev/null
@@ -326,9 +282,9 @@ printf '%s\n' 'allow 127.0.0.1/32;' 'allow ::1/128;' >/etc/nginx/lab-status-vpn-
 cp "$hub" /root/hub-before-acl
 sed -i '/^    location \/ {/a\        allow 127.0.0.2;\n        deny all;' "$hub"
 printf 'yes\n' | "${setup[@]}"
-expect_denied "$hub_origin/hub/health"
+expect_status "$hub_origin/hub/health" 403
 for path in /status/ /status/auth/login /status/manage/1 /status/api/clusters /status/hardware/; do
-    expect_denied "$origin$path"
+    expect_status "$origin$path" 403
 done
 cp /root/hub-before-acl "$hub"
 "${setup[@]}" </dev/null
@@ -336,9 +292,24 @@ sha256sum /etc/nginx/lab-status{.htpasswd,-vpn-allow.conf} /etc/ssl/{certs/lab.c
     /etc/lab-server/slurm-web-keys/{jwt,session}.key /etc/slurm-web/gateway.ini /etc/lab-server/web.conf >/root/stable
 "${setup[@]}" </dev/null
 sha256sum -c /root/stable
-# Same real Hub, with a different upstream address spelling.
+# A loopback health endpoint confirms the Hub proxy is restored after disabling it.
+mkdir -p /root/upstream/hub
+echo 'fixture Hub' >/root/upstream/hub/health
+python3 -m http.server --bind 127.0.0.1 --directory /root/upstream 8000 >/root/upstream.log 2>&1 &
+upstream=$!
+MANAGE_HUB=no "${setup[@]}" </dev/null
+expect_status "$hub_origin/hub/health" 404
+[[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$hub_origin/status/") == "$base/" ]]
+"${setup[@]}" </dev/null
+expect_status "$hub_origin/hub/health" 200
+[[ $("${tls[@]}" -f "$hub_origin/hub/health") == 'fixture Hub' ]]
+# Same Hub, with a different upstream address spelling.
 LAB_SETUP_HUB_HEALTH_URL=http://localhost:8000/hub/health "${setup[@]}" </dev/null
 grep -Fq 'proxy_pass http://localhost:8000;' /etc/nginx/conf.d/lab-server-jupyterhub.conf
+mkdir -p /root/upstream/prefix/hub
+mv /root/upstream/{,prefix/}hub/health
+LAB_SETUP_HUB_HEALTH_URL=http://localhost:8000/prefix/hub/health "${setup[@]}" </dev/null
+kill "$upstream"
 "${setup[@]}" </dev/null
 echo '# site customization' >> /etc/nginx/conf.d/lab-server-jupyterhub.conf
 "${setup[@]}" </dev/null
@@ -364,7 +335,24 @@ systemctl is-active --quiet lab-slurm-web-gateway.service
 "${tls[@]}" --retry 8 --retry-all-errors --retry-delay 1 --max-time 3 -fc /root/jar "$base/auth/login" >/dev/null
 xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
 "${tls[@]}" -fb /root/jar -c /root/jar -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" --data username=student --data password=fixturepass "$base/auth/login" >/dev/null
-"${webcurl[@]}" "$base/hardware/" | grep -qx 'fixture report'
+"${webcurl[@]}" "$base/hardware/" | grep -F 'CPU・RAM の実使用率'
 "${webcurl[@]}" -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" "$base/auth/logout" >/dev/null
 [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$base/hardware/") == 302 ]]
+# Run the public entry point with an independently maintained cluster and no Hub.
+printf '%s\n' MANAGE_HUB=no MANAGE_WEB=yes MANAGE_SLURM=no PORTAL_ADMINS=configuredadmin PORTAL_VPN_8443_CONFIRMED=yes >/etc/lab-server/setup.conf
+chmod 0600 /etc/lab-server/setup.conf
+unit=/etc/systemd/system/lab-slurm-web-agent.service
+before=$(systemctl show -p MainPID --value lab-slurm-web-agent)
+echo '# local customization' >> "$unit"
+if printf 'y\n' | /src/setup.sh --local >/root/custom-unit.log 2>&1; then exit 1; fi
+grep -Fq 'Preserved customized unit:' /root/custom-unit.log
+[[ $(systemctl show -p MainPID --value lab-slurm-web-agent) == "$before" ]]
+sed -i '$d' "$unit"
+for _ in 1 2; do
+    printf 'y\n' | /src/setup.sh --local
+    [[ $(curl --cacert /etc/ssl/certs/lab.crt -sS -o /dev/null -w '%{http_code}' https://localhost/hub/health) == 404 ]]
+    [[ $(curl --cacert /etc/ssl/certs/lab.crt -sS -o /dev/null -w '%{redirect_url}' https://localhost/status/) == https://localhost:8443/status/ ]]
+done
+sha256sum -c /root/installed
+sha256sum -c /root/existing-tls
 CONTAINER

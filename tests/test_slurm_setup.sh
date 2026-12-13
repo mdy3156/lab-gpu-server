@@ -3,14 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SLURM_DEBS_DIR:?Set to the native Slurm package bundle directory}"
-docker run --rm -i -v "$PWD:/src:ro" -v "$SLURM_DEBS_DIR:/debs:ro" ubuntu:24.04 bash -se <<'CONTAINER'
+docker run --rm -i -v "$PWD:/src:ro" -v "$SLURM_DEBS_DIR:/debs:ro" ubuntu:26.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends python3 mariadb-server libmysqlclient-dev bsd-mailx munge >/dev/null
+apt-get install -y --no-install-recommends python3 mariadb-server bsd-mailx munge /debs/26.11.0/slurm-smd*_amd64.deb >/dev/null
 rm -f /usr/sbin/policy-rc.d
-mkdir -p /root/slurm-debs
-cp -r /debs/26.11.0 /root/slurm-debs/
-export SLURM_PACKAGE_DIR=/root/slurm-debs
 trap 'for log in /var/log/slurm/*.log; do if [[ -f $log ]]; then tail -35 "$log"; fi; done' ERR
 cd /src
 mkdir /root/mock /root/services
@@ -22,16 +19,11 @@ exec 8>&-
 case $1 in
 daemon-reload|disable) :;;
 show)
-    unit=${5%.service}
-    case $3 in
-      ExecStart)
-        flags=--systemd
-        if [[ $unit == slurmdbd ]]; then flags='-D -s'; fi
-        printf '{ path=/usr/sbin/%s ; argv[]=/usr/sbin/%s %s $%s_OPTIONS ; }\n' "$unit" "$unit" "$flags" "${unit^^}" ;;
-      FragmentPath) echo "/usr/lib/systemd/system/$unit.service" ;;
-      DropInPaths|Environment|PassEnvironment|UnsetEnvironment|EnvironmentFiles) : ;;
-      *) echo 'LoadState=loaded' ;;
-    esac ;;
+    if [[ $3 == ExecStart ]]; then
+        echo "{ path=/usr/sbin/${5%.service} ; }"
+    else
+        echo 'LoadState=loaded'
+    fi ;;
 is-enabled) echo disabled; exit 1;;
 is-active) test -e "/root/services/$3";;
 stop) echo "$*" >>/root/service-actions
@@ -55,6 +47,8 @@ enable|start)
 *) exit 1;;
 esac
 MOCK
+chmod 0755 /root/mock/systemctl
+bash scripts/check-slurm-installation.sh
 cat > /root/mock/slurmd <<'MOCK'
 #!/bin/bash
 [[ $1 == -C ]] || exit 1
@@ -70,35 +64,13 @@ cat > /root/mock/scontrol <<'MOCK'
 if [[ "$1 $2" == "show node" ]]; then echo "NodeName=$(hostname -s) State=IDLE CfgTRES=gres/gpu=3"; else exec /usr/bin/scontrol "$@"; fi
 MOCK
 chmod 0755 /root/mock/*
-# Exercise the uncached build plan on a MariaDB server with MySQL headers.
-# Stop at the install call after checking it with the real Noble resolver.
-install -d -m0700 /root/build-check
-cat > /root/mock/apt-get <<'MOCK'
-#!/bin/bash
-case $1 in
-    update) exit 0 ;;
-    -s)
-        if [[ -n ${TEST_PLAN:-} ]]; then echo "$TEST_PLAN"; exit 0; fi
-        exec /usr/bin/apt-get "$@" ;;
-    -y)
-        /usr/bin/apt-get -s "$@" > /root/build-install-plan || exit 1
-        exit 42 ;;
-    *) exit 1 ;;
-esac
-MOCK
-chmod 0755 /root/mock/apt-get
-for plan in 'Remv libmysqlclient-dev [8.0]' 'Inst mariadb-server [1] (2)' 'Inst slurmctld [1] (2)' 'Inst bsdutils [1] (2)'; do
-    answer=y
-    if [[ $plan == 'Inst bsdutils '* ]]; then answer=n; fi
-    check=$(mktemp -d /root/build-check.XXXXXXXX)
-    if TEST_PLAN="$plan" SLURM_PACKAGE_DIR= scripts/slurm-packages.sh stage "$check" <<<"$answer"; then exit 1; fi
-    test ! -e /root/build-install-plan
-done
-rc=0
-SLURM_PACKAGE_DIR= scripts/slurm-packages.sh stage /root/build-check <<<y || rc=$?
-test "$rc" = 42
-grep -Fq 'libmysqlclient-dev' /root/build-install-plan
-rm /root/mock/apt-get
+# Configuration must fail before making changes if a prerequisite is missing.
+install -d -m0700 /root/incomplete
+mv /usr/bin/mail /root/mail
+if scripts/setup-slurm.sh config/lab-server.toml /root/incomplete </dev/null; then exit 1; fi
+test ! -e /root/incomplete/slurm-candidate
+test ! -e /root/service-actions
+mv /root/mail /usr/bin/mail
 export SLURM_USERS=student
 useradd -m student
 install -d -m0700 /root/{broken,first,again,busy,update}
@@ -144,4 +116,5 @@ cmp /root/prior.conf /etc/slurm/slurm.conf
 scontrol ping | grep -F 'is UP'
 scontrol show partition -o | grep -F 'State=UP'
 test -s /root/update/slurm-accounting.sql
+sacctmgr -nP show qos where name=normal format=Name,Priority | grep -qxF 'normal|99'
 CONTAINER

@@ -1,7 +1,7 @@
 # lab-gpu-server runtime settings.
 #
 # This file is intentionally TOML instead of YAML so the Python config can read
-# it with the standard-library tomllib module on Ubuntu 24.04 / Python 3.12.
+# it with the standard-library tomllib module.
 
 [jupyterhub]
 # Keep JupyterHub's public proxy local. Put Nginx HTTPS in front for production.

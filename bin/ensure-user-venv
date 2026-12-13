@@ -13,7 +13,16 @@ if [[ ! -x "${LAB_SERVER_PYTHON}" ]]; then
   exit 1
 fi
 
-if [[ ! -x "${USER_VENV}/bin/python" ]]; then
+if [[ -e "$USER_VENV" || -L "$USER_VENV" ]]; then
+  # A Python symlink can silently switch minor versions during an OS upgrade.
+  # Never bootstrap over an older environment, even if the symlink is broken.
+  lab_version=$("$LAB_SERVER_PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+  user_version=$(awk '$1 == "version" && $2 == "=" {print $3; exit}' "$USER_VENV/pyvenv.cfg" 2>/dev/null || :)
+  if [[ ! -x "$USER_VENV/bin/python" || $user_version != "$lab_version".* ]]; then
+    echo "WARN: preserving incompatible venv $USER_VENV. Prepare a Python $lab_version venv before using this kernel." >&2
+    exit 1
+  fi
+else
   echo "==> Creating user Python venv: ${USER_VENV}" >&2
   mkdir -p "$(dirname "${USER_VENV}")"
   if [[ ! -x "${USER_VENV_PYTHON}" ]]; then

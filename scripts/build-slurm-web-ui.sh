@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Build upstream v8's Vue router and assets for the Hub HTTPS subpath.
+# Build upstream v8's Vue router and assets for the dashboard HTTPS subpath.
 set -euo pipefail
 umask 022
 dest=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v1
 [[ ! -s $dest/index.html ]] || exit 0
+command -v npm >/dev/null && command -v patch >/dev/null &&
+    node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19) ? 0 : 1)' ||
+    { echo "Install Ubuntu 26.04 nodejs, npm and patch first." >&2; exit 1; }
 install -d -m0755 "$(dirname "$dest")"
 build=$(mktemp -d /var/tmp/lab-slurm-web-build.XXXXXXXX)
 stage=$(mktemp -d "${dest}.XXXXXXXX")
@@ -15,21 +18,6 @@ cd "$HOME"
 curl -fsSL --retry 2 https://codeload.github.com/rackslab/Slurm-web/tar.gz/refs/tags/v8.0.0 -o source.tar.gz
 echo 'ae0901d33a549b01b3287c1332e4ff5db05dfd572b41611f9a5260f8c54cba1f  source.tar.gz' | sha256sum -c -
 tar xzf source.tar.gz --strip-components=1 --wildcards '*/frontend' '*/assets'
-# Noble's system Node is too old for v8's Vite. This runtime is build-only.
-if ! command -v node >/dev/null || ! command -v npm >/dev/null ||
-   ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19) ? 0 : 1)'; then
-    case "$(uname -m)" in
-        x86_64) arch=x64; digest=9a6bc82f9b491279147219f6a18add1e18424dce90d41d2a5fcd69d4924ba3aa ;;
-        aarch64) arch=arm64; digest=0f3550d58d45e5d3cf7103d9e3f69937f09fe82fb5dd474c66a5d816fa58c9ee ;;
-        *) echo "Need a supported Node runtime on this architecture" >&2; exit 1 ;;
-    esac
-    archive="node-v22.22.1-linux-$arch.tar.xz"
-    curl -fsSL --retry 2 "https://nodejs.org/dist/v22.22.1/$archive" -o "$archive"
-    echo "$digest  $archive" | sha256sum -c -
-    mkdir node
-    tar xJf "$archive" --strip-components=1 -C node
-    export PATH="$HOME/node/bin:$PATH"
-fi
 cd frontend
 # Use the PAM bootstrap and protected job actions with the native v8 views.
 patch --fuzz=0 -p1 < "$HOME/lab-ui.patch"
