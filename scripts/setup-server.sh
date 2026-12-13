@@ -87,11 +87,12 @@ if [[ ! -e $site && ! -L $site ]]; then install -m0600 config/setup.conf.example
 [[ -f $site && ! -L $site && $(stat -c %u "$site") == 0 && -z $(find "$site" -perm /022 -print) ]] ||
   fail "$site の所有者と書き込み権限を確認してください。"
 echo "セットアップ設定: $site"
+SLURM_SYNC_USERS=no
 while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in ''|'#'*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_443_CONFIRMED|SLURM_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
+    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_443_CONFIRMED|SLURM_USERS|SLURM_SYNC_USERS|SSH_USERS|ENABLE_SSH|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
     PORTAL_VPN_8443_CONFIRMED) echo "Obsolete $key ignored. Verify port 443 separately (docs/dashboard.md)." >&2; continue ;;
     SLURM_PACKAGE_DIR) echo "Ignoring obsolete SLURM_PACKAGE_DIR in $site." >&2; continue ;;
     *) fail "$site の不明な項目: $key" ;;
@@ -99,7 +100,7 @@ while IFS= read -r line || [[ -n $line ]]; do
   [[ $line == *=* ]] || fail "$site: $key に = が必要です。"
   export "$key=${line#*=}"
 done < "$site"
-for key in MANAGE_HUB MANAGE_WEB PORTAL_VPN_443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
+for key in MANAGE_HUB MANAGE_WEB SLURM_SYNC_USERS PORTAL_VPN_443_CONFIRMED ENABLE_SSH SMTP_WRAPPER SMTP_SASL; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
 
@@ -181,8 +182,25 @@ check_hub_jobs() {
   [[ -z $active_jobs ]] || fail "旧 Jupyter セッションを終了して再実行してください:
 $active_jobs"
 }
-echo "Slurm 登録: ${SLURM_USERS:-追加なし}  SSH 制限: ${SSH_USERS:-変更なし}  SMTP: ${SMTP_HOST:-変更なし}"
-echo "Hub 更新=$hub_change  Slurm 管理=$manage_slurm  Web 管理=$web（1=有効）"
+sync_units=(lab-slurm-users.path lab-slurm-users.service)
+sync_installed=0
+for unit in "${sync_units[@]}"; do
+  dest=/etc/systemd/system/$unit
+  if [[ -e $dest || -L $dest ]]; then
+    [[ -L $dest && $(readlink "$dest") == "$INSTALL_DIR/systemd/$unit" ]] ||
+      fail "管理外のユニットを確認してください: $dest"
+    sync_installed=1
+  fi
+done
+if [[ $SLURM_SYNC_USERS == yes ]]; then
+  [[ ${MANAGE_SLURM:-auto} != no ]] || fail "SLURM_SYNC_USERS=yes requires MANAGE_SLURM=auto or yes."
+  candidates=$(python3 -IB scripts/sync-slurm-users.py --preview)
+  echo "Slurm 自動登録を有効化（既存の所属は維持）。対象の Linux ユーザー: $candidates"
+elif (( sync_installed )); then
+  echo "Slurm 自動登録を無効化（既存の所属は維持）"
+fi
+echo "Slurm 個別登録: ${SLURM_USERS:-指定なし}  SSH 制限: ${SSH_USERS:-変更なし}  SMTP: ${SMTP_HOST:-変更なし}"
+echo "Hub 更新=$hub_change  Slurm 構成変更=$manage_slurm  Web 管理=$web（1=有効）"
 ask "上記の構成で研究室の設定を適用しますか？ [y/N]" n || exit 0
 sync_to_install_dir() {
   echo "==> Syncing repository from ${SOURCE_DIR} to ${INSTALL_DIR}"
@@ -193,6 +211,7 @@ sync_to_install_dir() {
   # snapshots the unit and installs a standalone file under /etc/systemd.
   local unit
   for unit in systemd/lab-*; do
+    [[ $unit != systemd/lab-slurm-users.* ]] || continue
     if [[ -L /etc/systemd/system/${unit##*/} ]]; then exclude_config+=("--exclude=$unit"); fi
   done
   if [[ -e "${INSTALL_DIR}/config/lab-server.toml" ]]; then
@@ -297,4 +316,11 @@ fi
 trap - EXIT HUP INT TERM
 if (( web )); then LAB_SERVER_CONFIG="$config" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
 bash scripts/setup-access.sh "$backup"
+if [[ $SLURM_SYNC_USERS == yes ]]; then
+  systemctl daemon-reload
+  systemctl enable --now "$INSTALL_DIR/systemd/lab-slurm-users.path" "$INSTALL_DIR/systemd/lab-slurm-users.service"
+elif (( sync_installed )); then
+  systemctl stop "${sync_units[@]}"
+  systemctl disable "${sync_units[@]}"
+fi
 echo "セットアップ完了。今回の設定・バックアップ: $backup"

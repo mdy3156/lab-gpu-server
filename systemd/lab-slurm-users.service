@@ -1,0 +1,21 @@
+[Unit]
+Description=Register missing local logins with Slurm
+After=slurmdbd.service slurmctld.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/opt/lab-server/config/jupyterhub.env
+Environment=SLURM_CONF=/etc/slurm/slurm.conf
+UnsetEnvironment=SLURM_CLUSTERS SLURM_JWT SACCTMGR_CLUSTER
+ExecStart=/usr/bin/flock /run/lab-slurm-setup.lock /usr/bin/python3 -IB /opt/lab-server/scripts/sync-slurm-users.py
+Restart=on-failure
+RestartSec=60s
+TimeoutStartSec=90s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

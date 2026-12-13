@@ -91,6 +91,24 @@ sudo slurmd -G
 bash scripts/check-slurm.sh
 ```
 
+### ローカルユーザーの自動登録（`SLURM_SYNC_USERS`、オプトイン）
+
+既定では無効（`SLURM_SYNC_USERS=no`）です。ローカルの対話ユーザーを Slurm アカウント（`lab-server.toml` の `[slurm].account`、空欄時は既定 `lab`）へ自動登録したい場合のみ有効化します。
+
+- **有効化**　`/etc/lab-server/setup.conf` に `SLURM_SYNC_USERS=yes` を設定し、`MANAGE_SLURM=auto` または `yes` で `./setup.sh` を実行します（`MANAGE_SLURM=no` ではエラーになります）。既存の Slurm 構成を変更せずに自動登録だけを有効にする場合は、`MANAGE_SLURM=auto` のまま `SLURM_USERS` を空欄にしてください。`./setup.sh` の適用確認前に対象の Linux ユーザー一覧が表示されるため、意図しないアカウントが含まれていないか確認してから進めます。
+- **再スキャン**　`lab-slurm-users.service` と `lab-slurm-users.path` が有効化され、セットアップ実行時、OS 起動時、および `/etc/passwd` 変更時（`adduser`・`useradd` による作成を含む）に未登録ユーザーを追加します。
+- **対象条件**　`/etc/login.defs` の `UID_MIN`〜`UID_MAX`（UID `0`・`65534` を除く）、`/etc/shells` に記載された対話シェル（末尾が `false`・`nologin` 以外、空欄は `/bin/sh` 扱い）、および小文字の安全なユーザー名（`[a-z_][a-z0-9_.-]*`）で、大文字小文字を区別せずユーザー名と UID が `/etc/passwd` 内で一意のアカウントが対象です。UID 範囲と対話シェルの条件に一致すれば、パスワードがロックされたアカウントやサービス用アカウントも対象になり得るため、すべてのサービスアカウントが自動除外される前提にはせず、適用前の一覧を必ず確認してください。
+- **挙動と運用上の禁止事項**　追加専用で既存の所属を維持します。Linux ユーザーの削除やシェル変更を行っても Slurm 側の削除や権限剥奪は行わず、Slurm 管理者権限も付与しません。自動登録が有効なまま Slurm の所属だけを削除しても、Linux 側のアカウントが条件を満たしたままだと再スキャン時に再登録されます。また、過去のジョブ帰属や会計履歴を守るため、ユーザー名と UID は削除・離籍後も再利用しないでください（`sacctmgr` で所属を削除しても再利用は安全になりません）。
+- **無効化**　`/etc/lab-server/setup.conf` を `SLURM_SYNC_USERS=no` に戻して `./setup.sh` を再実行すると、`lab-slurm-users.path` と `lab-slurm-users.service` を停止・無効化します。既存の Slurm 所属はそのまま維持されます。
+
+有効化後の稼働ログと登録結果は次のコマンドで確認できます。
+
+```bash
+systemctl status lab-slurm-users.path lab-slurm-users.service
+journalctl -u lab-slurm-users.service -n 50 --no-pager
+sacctmgr -nP show assoc format=Cluster,Account,User
+```
+
 ## 4. Ubuntu 24.04 からの移行準備
 
 本文書では Ubuntu 24.04 から 26.04 への OS アップグレード手順そのものは扱いません。OS 更新を伴う移行では、事前に次の準備と方針を整えてから作業してください。

@@ -11,6 +11,7 @@ PORTAL_USERS=
 # to the university VPN. Unnecessary when Nginx already enforces that ACL.
 PORTAL_VPN_443_CONFIRMED=no
 SLURM_USERS=
+SLURM_SYNC_USERS=no
 SSH_USERS=
 ENABLE_SSH=no
 # Empty values reuse the existing web settings / Nginx vhost and TLS paths.

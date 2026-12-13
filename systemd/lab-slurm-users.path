@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch local account changes for Slurm
+
+[Path]
+PathChanged=/etc/passwd
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target
