@@ -2,6 +2,7 @@ venv/
 /logs/
 /state/
 *.log
+slurm-*.out
 *.sqlite
 *.sqlite-*
 config/jupyterhub.env
