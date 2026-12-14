@@ -72,7 +72,7 @@ sudo apt-get update
 sudo apt-get install --no-remove dbus curl munge mariadb-server postfix bsd-mailx
 ```
 
-メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。利用者は[転送先を登録](docs/usage.md#メール通知を一度だけ設定する)し、必要なジョブだけ `sbatch --mail-type=END` で投入します。JupyterHub では起動時に終了通知を選べます。
+メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。利用者は[転送先を登録](docs/usage.md#メール通知を一度だけ設定する)し、終了メールが必要なときは `sbm train.sh`、不要なときは `sbatch train.sh` で投入します。JupyterHub では起動時に終了通知を選べます。
 
 JupyterHub を利用する場合は次も導入します。
 

@@ -109,7 +109,7 @@ postconf -e 'inet_interfaces=loopback-only' 'inet_protocols=ipv4' \
 postfix start
 runuser -u student -- sh -c 'umask 077; echo admin-student@localhost > ~/.forward'
 inbox=/var/mail/admin-student
-job=$(su -s /bin/bash - student -c 'sbatch --parsable --hold --mail-type=END --wrap=true')
+job=$(su -s /bin/bash - student -c '/src/scripts/sbm --parsable --hold --wrap="echo two words"')
 attrs=$(scontrol show job -o "$job")
 [[ " $attrs " == *' MailUser=student '* && " $attrs " == *' MailType=END '* ]]
 silent=$(runuser -u student -- sbatch --parsable --hold --wrap=true)

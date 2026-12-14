@@ -75,11 +75,13 @@ your-name@example.edu
 ### ジョブごとに終了メールを選ぶ
 
 ```bash
-sbatch train.sh                    # 通知なし
-sbatch --mail-type=END train.sh    # このジョブの終了時だけ通知
+sbatch train.sh  # 通知なし
+sbm train.sh     # 終了時にメールを受け取る
 ```
 
-スクリプト内に `#SBATCH --mail-type=END` を書いた場合は、通常の投入でも通知されます。その回だけ止めるには `sbatch --mail-type=NONE train.sh` を使います。キャンセルによる終了でもメールが届くことがあります。
+`sbm` は研究室のセットアップで導入する `sbatch --mail-type=END` の短縮コマンドです。`sbm --gres=gpu:1 train.sh` のように、普段のオプションをそのまま使えます。キャンセルによる終了でもメールが届くことがあります。
+
+この 2 つのコマンドで通知を切り替える場合は、ジョブスクリプト内の `#SBATCH --mail-type` を外してください。
 
 JupyterHub では GPU 枚数を選ぶ画面で「このセッションの終了時にメールを受け取る」にチェックを入れます。初期状態はオフです。通知の単位は Jupyter サーバーのセッションです。セルの実行が終わった時点やブラウザを閉じた時点では届きません。
 

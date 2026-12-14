@@ -62,7 +62,14 @@ grep -q 'PORTAL_USERS による制限' /root/restricted.log
 sed -i '/^MANAGE_WEB=yes$/d' /etc/lab-server/setup.conf
 sed -i 's/^PORTAL_USERS=.*/PORTAL_USERS=/' /etc/lab-server/setup.conf
 printf '%s\n' SMTP_HOST=retired.invalid SMTP_PORT=587 SMTP_WRAPPER=no SMTP_SASL=yes >> /etc/lab-server/setup.conf
+echo 'custom sbm' >/usr/local/bin/sbm
+if setup >/root/conflict.log 2>&1; then exit 1; fi
+grep -Fq '管理外のコマンドを確認してください: /usr/local/bin/sbm' /root/conflict.log
+grep -Fxq 'custom sbm' /usr/local/bin/sbm
+rm /usr/local/bin/sbm
 setup >/root/standalone.log 2>&1
+test -x /usr/local/bin/sbm
+test "$(readlink /usr/local/bin/sbm)" = /opt/lab-server/scripts/sbm
 grep -q 'SMTP_HOST は無視します' /root/standalone.log
 sed -i '/^SMTP_/d' /etc/lab-server/setup.conf
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
@@ -124,7 +131,8 @@ test "$pid" != "$(cat /run/fixture-hub)"
 test "$secret" = "$(sha256sum /opt/lab-server/state/jupyterhub_cookie_secret)"
 test -s "$db"
 grep -qxF '# local setting' /opt/lab-server/config/lab-server.toml
-curl --noproxy '*' -fsS --retry 10 --retry-connrefused http://127.0.0.1:8000/hub/health
+# The proxy can return 404 until the recovered Hub registers its route.
+curl --noproxy '*' -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8000/hub/health
 test ! -e /root/package-mutation
 echo 'Hub install, repeat, busy session guard and rollback passed.'
 CONTAINER
