@@ -83,7 +83,7 @@ sudo apt-get install --no-remove python3-venv nodejs npm
 ### 3. Slurm と Slurm-web の導入
 
 - **Slurm 26.11.0**　SchedMD 製の 6 パッケージ（`slurm-smd`・`slurm-smd-client`・`slurm-smd-slurmd`・`slurm-smd-slurmctld`・`slurm-smd-slurmdbd`・`slurm-smd-slurmrestd`）を導入します。手順は [docs/slurm-single-node.md](docs/slurm-single-node.md) を参照してください。
-- **Slurm-web 8.0.0**　Rackslab 製 `8.0.0-1.ubuntu2604` の導入と、PAM 認証用パッチ済み UI の事前ビルド（`sudo bash scripts/build-slurm-web-ui.sh`）を行います。手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
+- **Slurm-web 8.0.0**　Rackslab 製 `8.0.0-1.ubuntu2604` の導入と、PAM 認証用パッチ済み UI の事前ビルド（`sudo bash scripts/build-slurm-web-ui.sh`）を行います。統合ダッシュボードへ更新するときも、先にこのコマンドで UI をビルドしてください。手順は [docs/dashboard.md](docs/dashboard.md) を参照してください。
 
 ### 4. JupyterHub 環境の準備（任意）
 
@@ -121,6 +121,7 @@ sudoedit /etc/lab-server/setup.conf
 初回セットアップ後、利用者の追加は Linux の `adduser` だけで済みます。通常のローカルユーザーは Slurm に自動登録されます。登録条件と確認方法は [Slurm の運用手順](docs/slurm-single-node.md#ローカルユーザーの自動登録) を参照してください。
 
 - JupyterHub と Slurm-web は Linux の PAM で認証し、`sudo` グループのメンバーを管理者として扱います。個別の sudoers ルールは参照しません。Slurm の会計管理権限や Linux のグループ所属は変更しません。Hub は[ログイン時に管理者グループを確認](https://jupyterhub.readthedocs.io/en/stable/reference/api/auth.html#jupyterhub.auth.PAMAuthenticator.admin_groups)します。グループ変更後は再ログインしてください。
+- Slurm-web では全員のジョブと履歴を閲覧できます。ジョブを停止できるのは所有者と管理者だけです。ストレージは管理者にも本人の使用量と個人上限だけを表示します。
 - 旧版のユーザー指定、SSH 管理、VPN 確認の設定は削除できます。SSH サービスや既存のユーザー別リソース制限は変更しません。新規ホストでは SSH ログイン時の GPU 制限も作成しません。
 - 旧 `PORTAL_USERS` に名前がある場合や独自の Hub 認証を使っていた場合は、自動移行を止めます。PAM に移行する前にログイン対象を確認してください。旧 `PORTAL_ADMINS` や TOML の `admin_users` は管理者の判定に使いません。
 

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 import pwd
 import secrets
@@ -21,7 +22,7 @@ JWT_KEY = Path("/etc/lab-server/slurm-web-keys/jwt.key")
 
 
 def compatible_login(name):
-    # The native own-job scope compares owner names case-insensitively.
+    # Avoid ambiguous identities when resolving Slurm owner names.
     return (name.isascii() and name == name.lower() and
             not any(entry.pw_name != name and entry.pw_name.lower() == name for entry in pwd.getpwall()))
 
@@ -107,6 +108,46 @@ class BrowserSession(PortalHandler):
         self.write({"login": self.current_user})
 
 
+class Hardware(PortalHandler):
+    def get(self):
+        self.redirect("https://" + self.settings["host"] + BASE + ("" if self.current_user else "auth/login"))
+
+
+async def personal_storage(login):
+    proc = await asyncio.create_subprocess_exec(
+        "/usr/bin/python3", "-ISB", str(Path(__file__).with_name("storage.py")),
+        user=login.pw_uid, group=login.pw_gid, extra_groups=os.getgrouplist(login.pw_name, login.pw_gid),
+        cwd="/", env={}, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 40)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    return json.loads(out) if proc.returncode == 0 else None
+
+
+class Storage(PortalHandler):
+    async def get(self):
+        if not self.current_user:
+            raise web.HTTPError(401)
+        login = pwd.getpwnam(self.current_user)
+        if login.pw_uid == 0:
+            raise web.HTTPError(403)
+        # Share one scan across tabs, keyed only by the authenticated account.
+        cache = self.settings["storage"]
+        key = (login.pw_uid, login.pw_name)
+        expires, task = cache.get(key, (0, None))
+        if expires <= time.monotonic():
+            task = asyncio.create_task(personal_storage(login))
+            cache[key] = (time.monotonic() + 300, task)
+        data = await asyncio.shield(task)
+        if data is None:
+            raise web.HTTPError(503)
+        self.write(data)
+
+
 class Login(PortalHandler):
     def get(self):
         self.render("portal.html", logout=False, failed=False)
@@ -150,6 +191,10 @@ class Job(PortalHandler):
     @web.authenticated
     async def get(self, job_id):
         job = await self.target(job_id)
+        if self.request.headers.get("Accept") == "application/json":
+            self.write(dict(id=job.job_id, name=job.name, owner=job.owner.pw_name, state=job.state,
+                            stamp=job.stamp, xsrf=self.xsrf_token.decode()))
+            return
         self.render(
             "job_control.html",
             job_id=job.job_id, name=job.name, owner=job.owner.pw_name, state=job.state,
@@ -194,7 +239,10 @@ class Job(PortalHandler):
             if renamed._replace(name=job.name, state=job.state) != job or renamed.name != new:
                 raise web.HTTPError(409, reason="Slurm did not confirm the rename.")
         self.log.info("Slurm %s by %s: job=%s owner=%s", action, login, job.job_id, job.owner.pw_name)
-        self.redirect(BASE, status=303)
+        if self.request.headers.get("Accept") == "application/json":
+            self.set_status(204)
+        else:
+            self.redirect(BASE, status=303)
 
 
 def application(config, jwt_key):
@@ -202,12 +250,14 @@ def application(config, jwt_key):
         (r"/session", Session),
         (r"/slurm-session", SlurmSession),
         (BASE + "api/pam/session", BrowserSession),
+        (BASE + "api/storage", Storage),
+        (BASE + "hardware/", Hardware),
         (BASE + "auth/login", Login),
         (BASE + "auth/logout", Logout),
         (BASE + rf"manage/({slurm_actions.JOB_ID})", Job),
     ], **config, jwt_key=jwt_key, login_url=BASE+"auth/login", xsrf_cookies=True,
         xsrf_cookie_kwargs=dict(path=BASE, secure=True, httponly=True, samesite="Strict"),
-        template_path=str(Path(__file__).parent), pam_slots=asyncio.Semaphore(4), sessions={})
+        template_path=str(Path(__file__).parent), pam_slots=asyncio.Semaphore(4), sessions={}, storage={})
 
 
 async def main():

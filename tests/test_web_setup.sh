@@ -222,7 +222,7 @@ fi
 for suffix in / '/hardware/?view=gpu&node=one'; do
     [[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$origin/hub/status$suffix") == "$base$suffix" ]]
 done
-for path in / /api/clusters /hardware/; do
+for path in / /api/clusters /api/hardware /hardware/; do
     [[ $("${tls[@]}" -u old:fixturepass -o /dev/null -w '%{redirect_url}' "$base$path") == "$base/auth/login" ]]
 done
 "${tls[@]}" -fc /root/jar $base/auth/login >/dev/null
@@ -250,12 +250,12 @@ expect_status() {
 }
 "${webcurl[@]}" "$base/config.json" | python3 -c 'import json,sys; c=json.load(sys.stdin); assert (c["API_SERVER"], c["VERSION"]) == ("https://localhost/status", "8.0.0")'
 "${webcurl[@]}" "$base/lab-gpu-server/jobs" >/root/index
-grep -q 'href="/status/hardware/"' /root/index
+if grep -q 'href="/status/hardware/"' /root/index; then exit 1; fi
 asset=$(sed -n 's/.*<script [^>]*src="\([^"]*\)".*/\1/p' /root/index)
 [[ $asset == /status/assets/*.js ]]
 "${webcurl[@]}" "$origin$asset" >/root/bundle
 grep -Fq 'api/pam/session' /root/bundle
-"${webcurl[@]}" "$base/hardware/" | grep -F 'CPU・RAM の実使用率'
+"${webcurl[@]}" "$base/api/hardware" | grep -F 'fixture GPU'
 /usr/bin/python3 /src/tests/fixtures/web_job_actions.py
 for user in student labadmin; do
     LAB_STATUS_TEST_URL="$base" LAB_STATUS_TEST_CA=/etc/ssl/certs/lab.crt \
@@ -282,7 +282,7 @@ sha256sum -c /root/preflight-config
 # The prior dashboard's extra allowlist remains cumulative with the shared HTTPS rules.
 echo 'allow 127.0.0.2/32;' >/etc/nginx/lab-status-vpn-allow.conf
 "${setup[@]}" </dev/null
-for path in / /api/clusters /hardware/; do
+for path in / /api/clusters /api/hardware /hardware/; do
     expect_status "$base$path" 403
 done
 printf '%s\n' 'allow 127.0.0.1/32;' 'allow ::1/128;' >/etc/nginx/lab-status-vpn-allow.conf
@@ -298,7 +298,7 @@ cp /root/hub-before-acl "$hub"
 sed -i '/^    location \/ {/a\        allow 127.0.0.2;\n        deny all;' "$hub"
 printf 'yes\n' | "${setup[@]}"
 expect_status "$origin/hub/health" 403
-for path in /status/ /status/auth/login /status/manage/1 /status/api/clusters /status/hardware/; do
+for path in /status/ /status/auth/login /status/manage/1 /status/api/clusters /status/api/storage /status/api/hardware /status/hardware/; do
     expect_status "$origin$path" 403
 done
 cp /root/hub-before-acl "$hub"
@@ -351,7 +351,7 @@ systemctl is-active --quiet lab-slurm-web-gateway.service
 "${tls[@]}" --retry 8 --retry-all-errors --retry-delay 1 --max-time 3 -fc /root/jar "$base/auth/login" >/dev/null
 xsrf=$(awk '$6=="_xsrf" {print $7}' /root/jar)
 "${tls[@]}" -fb /root/jar -c /root/jar -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" --data username=student --data password=fixturepass "$base/auth/login" >/dev/null
-"${webcurl[@]}" "$base/hardware/" | grep -F 'CPU・RAM の実使用率'
+"${webcurl[@]}" "$base/api/hardware" | grep -F 'fixture GPU'
 "${webcurl[@]}" -H "Origin: $origin" --data-urlencode "_xsrf=$xsrf" "$base/auth/logout" >/dev/null
 [[ $("${tls[@]}" -b /root/jar -o /dev/null -w '%{http_code}' "$base/hardware/") == 302 ]]
 # Run the public entry point with an independently maintained cluster and no Hub.

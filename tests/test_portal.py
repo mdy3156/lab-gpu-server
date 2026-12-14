@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "slurm-web"))
 import portal
 import slurm_actions
+import storage
 
 KEY = b"test key that is not used outside this process"
 STUDENT, PEER, ADMIN, SUDO = [
@@ -68,6 +69,29 @@ class PortalTest(AsyncHTTPTestCase):
             self.assertNotIn("Authorization", public.headers)
         for path in ("/slurm-session", "/status/api/pam/session"):
             self.assertEqual(self.request(path, "missing").code, 401)
+
+    def test_only_personal_storage_even_for_admin(self):
+        async def usage(login):
+            return {"scope": "home", "limit": "unset", "used": login.pw_uid}
+
+        with patch.object(portal, "personal_storage", side_effect=usage) as collect:
+            for user in (STUDENT, ADMIN, STUDENT):
+                response = self.request("/status/api/storage?user=peer", user.pw_name)
+                self.assertEqual(portal.json.loads(response.body)["used"], user.pw_uid)
+                self.assertIn("no-store", response.headers["Cache-Control"])
+            self.assertEqual(collect.await_count, 2)
+            self.assertEqual(self.request("/status/api/storage", "missing").code, 401)
+
+    def test_modal_requires_authorized_target(self):
+        job = slurm_actions.ActiveJob("15", STUDENT, "now", "RUNNING", "lab", "s0000000000001")
+        with patch.object(slurm_actions, "get_job", new=AsyncMock(return_value=job)) as lookup:
+            response = self.fetch("/status/manage/15", headers={
+                "Cookie": f"{portal.COOKIE}=student", "Accept": "application/json",
+            })
+            data = portal.json.loads(response.body)
+            self.assertEqual((data["owner"], data["stamp"]), ("student", job.stamp))
+            self.assertTrue(data["xsrf"])
+            lookup.assert_awaited_once_with("15", "student")
 
     def test_case_collision_invalidates_session(self):
         self.users["Student"] = pwd.struct_passwd(("Student", "x", 4444, 4444, "", "/", "/bin/sh"))
@@ -140,9 +164,9 @@ class PortalTest(AsyncHTTPTestCase):
             stamp = re.search(rb'name="stamp" value="([^"]+)', confirmation.body)[1].decode()
             xsrf_cookie = confirmation.headers["Set-Cookie"].split(";", 1)[0]
 
-            def cancel(token, user, origin="https://localhost"):
+            def cancel(token, user, origin="https://localhost", accept="text/html"):
                 return self.fetch(path, method="POST", follow_redirects=False, headers={
-                    "Cookie": f"{portal.COOKIE}={user}; {xsrf_cookie}", "Origin": origin,
+                    "Cookie": f"{portal.COOKIE}={user}; {xsrf_cookie}", "Origin": origin, "Accept": accept,
                 }, body=urlencode({"_xsrf": xsrf, "stamp": token, "password": "pw", "action": "cancel"}))
 
             self.assertEqual(cancel(stamp, "admin", "https://other.invalid").code, 403)
@@ -166,9 +190,29 @@ class PortalTest(AsyncHTTPTestCase):
             self.assertIn(b"Slurm did not confirm cancellation", refused.body)
             cancel_state = "CANCELLED"
             self.assertEqual(cancel(stamp, "admin").code, 303)
+            self.assertEqual(cancel(stamp, "admin", accept="application/json").code, 204)
             mutation = next(call for call in reversed(run_mock.call_args_list) if call.args[0] == "/usr/bin/scancel")
             self.assertEqual(mutation.args, ("/usr/bin/scancel", *expected))
             self.assertEqual(mutation.kwargs["owner"], PEER)
+
+
+def test_home_blocks_and_quota(tmp_path, monkeypatch):
+    import os
+    monkeypatch.chdir(tmp_path)
+    sample = tmp_path / "sample"
+    sample.write_bytes(b"x" * 8192)
+    (tmp_path / "second").hardlink_to(sample)
+    (tmp_path / "link").symlink_to("/etc")
+    blocks = tmp_path.stat().st_blocks + sample.stat().st_blocks
+    assert storage.owned_bytes(os.getuid(), tmp_path.stat().st_dev) == 512 * blocks
+    assert storage.owned_bytes(os.getuid() + 1, tmp_path.stat().st_dev) == 0
+
+    def quota(number, fd, command, uid, data):
+        data[0], data[1], data[2], data[8] = 4096, 2048, 1234, 3
+        return 0
+
+    monkeypatch.setattr(storage.ctypes, "CDLL", lambda *a, **kw: SimpleNamespace(syscall=quota))
+    assert storage.user_quota(1, 1)[0] == dict(used=1234, hard=4194304, soft=2097152, scope="quota")
 
 
 if __name__ == "__main__":

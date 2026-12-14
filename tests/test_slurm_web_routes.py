@@ -54,12 +54,12 @@ def status_site(tmp_path):
         server.portal = name == "portal"
         Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
-    hardware = tmp_path / "hardware.html"
+    hardware = tmp_path / "hardware.json"
     snippets = (ROOT / "nginx/status.conf").read_text().replace("deny all; # __LAB_HUB_NETWORK_ACL__", "allow all;")
     for target, path in {
         "/run/lab-portal/auth.sock": tmp_path / "portal.sock",
         "/run/lab-slurm-web/gateway.sock": tmp_path / "gateway.sock",
-        "/run/lab-status/resources/index.html": hardware,
+        "/run/lab-status/resources/dashboard.json": hardware,
     }.items():
         snippets = snippets.replace(target, str(path))
     conf = tmp_path / "nginx.conf"
@@ -74,6 +74,11 @@ error_log stderr;
 events {{}}
 http {{
     access_log off;
+    client_body_temp_path {tmp_path}/body;
+    proxy_temp_path {tmp_path}/proxy;
+    fastcgi_temp_path {tmp_path}/fastcgi;
+    uwsgi_temp_path {tmp_path}/uwsgi;
+    scgi_temp_path {tmp_path}/scgi;
     {maps}
     server {{
         server_name lab.example;
@@ -116,7 +121,7 @@ http {{
 
 def test_only_reviewed_routes_and_server_bearer(status_site):
     request, _ = status_site
-    for path in ("/status/", "/status/hardware/", "/status/auth/login", "/status/manage/123"):
+    for path in ("/status/", "/status/api/hardware", "/status/auth/login", "/status/manage/123"):
         assert request(path, host="other.example")[0] == 421
     for path in (
         "/", "/config.json", "/assets/index-foo.js", "/logo/slurm-web_horizontal_dark.png",
@@ -145,22 +150,24 @@ def test_only_reviewed_routes_and_server_bearer(status_site):
     assert request("/status/api/agents/lab-gpu-server/job/123", method="POST")[0] == 405
     assert request("/_lab_status/status/api/clusters")[0] == 404
     assert request("/status/api/pam/session")[2] == b"/status/api/pam/session"
+    assert request("/status/api/storage")[2] == b"/status/api/storage"
+    assert request("/status/api/storage", session=False)[0] == 401
     assert request("/status/manage/123")[2] == b"/status/manage/123"
 
 
 def test_hardware_never_serves_stale_snapshot(status_site):
     request, hardware = status_site
     (hardware.parent / "index.html").write_text("old layout with job names")
-    assert request("/status/hardware/")[0] == 404
+    assert request("/status/api/hardware")[0] == 404
     hardware.symlink_to(hardware.parent / "index.html")
-    status, _, body = request("/status/hardware/")
+    status, _, body = request("/status/api/hardware")
     assert status in {403, 404}
     assert b"old layout with job names" not in body
     hardware.unlink()
     hardware.write_text("shared aggregate only")
-    status, headers, body = request("/status/hardware/")
+    status, headers, body = request("/status/api/hardware")
     assert (status, body) == (200, b"shared aggregate only")
-    assert headers["Content-Type"] == "text/html"
+    assert headers["Content-Type"] == "application/json"
     assert "default-src 'none'" in headers["Content-Security-Policy"]
-    assert request("/status/hardware/", session=False)[0] == 302
-    assert request("/_lab_status_hardware_aggregate.html")[0] == 404
+    assert request("/status/api/hardware", session=False)[0] == 302
+    assert request("/_lab_status_hardware.json")[0] == 404

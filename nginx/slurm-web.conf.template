@@ -5,7 +5,7 @@ map $uri $lab_status_gateway_allowed {
     default 0;
     ~^/_lab_status/status/$ 1;
     ~^/_lab_status/status/(clusters|signout|settings(/(account|errors))?)$ 1;
-    ~^/_lab_status/status/[A-Za-z0-9_.-]+/(dashboard|jobs(/past)?|job/[0-9]+|resources(/(diagram|3d)/(nodes|cores))?|node/[A-Za-z0-9_.-]+)$ 1;
+    ~^/_lab_status/status/[A-Za-z0-9_.-]+/(dashboard|jobs(/past)?|job/[0-9]+)$ 1;
     ~^/_lab_status/status/(config\.json|favicon\.ico)$ 1;
     ~^/_lab_status/status/logo/slurm-web_(horizontal|logo)(_dark)?\.png$ 1;
     ~^/_lab_status/status/assets/[A-Za-z0-9_-]+\.(js|css|svg)$ 1;

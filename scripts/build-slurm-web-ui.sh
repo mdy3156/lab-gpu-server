@@ -2,7 +2,7 @@
 # Build upstream v8's Vue router and assets for the dashboard HTTPS subpath.
 set -euo pipefail
 umask 022
-dest=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v1
+dest=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v2
 [[ ! -s $dest/index.html ]] || exit 0
 command -v npm >/dev/null && command -v patch >/dev/null &&
     node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19) ? 0 : 1)' ||
@@ -12,6 +12,7 @@ build=$(mktemp -d /var/tmp/lab-slurm-web-build.XXXXXXXX)
 stage=$(mktemp -d "${dest}.XXXXXXXX")
 trap 'rm -rf -- "$build" "$stage"' EXIT
 install -m0644 "$(dirname "$0")/../slurm-web/lab-ui.patch" "$build/lab-ui.patch"
+install -m0644 "$(dirname "$0")/../slurm-web/ui/"*.vue "$build/"
 chown nobody "$build"
 runuser -u nobody -- env HOME="$build" bash -se <<'BUILD'
 cd "$HOME"
@@ -21,6 +22,7 @@ tar xzf source.tar.gz --strip-components=1 --wildcards '*/frontend' '*/assets'
 cd frontend
 # Use the PAM bootstrap and protected job actions with the native v8 views.
 patch --fuzz=0 -p1 < "$HOME/lab-ui.patch"
+cp "$HOME/"*.vue src/views/
 # The gateway serves static assets from assets/ and logo/.
 mkdir -p public/assets
 mv public/chart_placeholder.svg public/assets/

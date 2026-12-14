@@ -312,7 +312,7 @@ for file in /etc/lab-server/portal.json /etc/pam.d/lab-slurm-web; do
     [[ -f $file && ! -L $file && $(stat -c %u "$file") == 0 && -z $(find "$file" -perm /022 -print) ]] || die "Unsafe portal file: $file"
   fi
 done
-for name in agent_wsgi.py portal.py portal.html slurm_actions.py job_control.html; do
+for name in agent_wsgi.py portal.py storage.py portal.html slurm_actions.py job_control.html; do
   put "$root/slurm-web/$name" "$portal_dir/$name" 0644
   managed+=("$portal_dir/$name")
 done
@@ -382,7 +382,7 @@ for _ in {1..10}; do
 done
 (( healthy )) || die "Slurm-web health check failed. See $backup/health.log and journalctl."
 systemctl start lab-status.service
-test -s /run/lab-status/resources/index.html || die "Status collector produced no resource snapshot."
+test -s /run/lab-status/resources/dashboard.json || die "Status collector produced no resource snapshot."
 systemctl enable nginx
 systemctl reload-or-restart nginx
 # A reload can return before new workers serve 443. The dashboard response

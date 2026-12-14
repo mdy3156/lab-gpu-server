@@ -1,15 +1,49 @@
-diff --git a/index.html b/index.html
-index b539323..e2303b4 100644
---- a/index.html
-+++ b/index.html
-@@ -15,6 +15,7 @@
-   </head>
-   <body class="h-full bg-white dark:bg-gray-900">
-     <div id="app"></div>
-+    <a href="/status/hardware/" style="position:fixed;bottom:.75rem;right:.75rem;z-index:50;background:#172554;color:white;border-radius:.375rem;padding:.5rem .75rem">Hardware usage</a>
-     <script type="module" src="/src/main.ts"></script>
-   </body>
- </html>
+diff --git a/src/components/MainMenu.vue b/src/components/MainMenu.vue
+index 40c7d79..2975b49 100644
+--- a/src/components/MainMenu.vue
++++ b/src/components/MainMenu.vue
+@@ -15,7 +15,6 @@ import {
+   Cog6ToothIcon,
+   HomeIcon,
+   PlayCircleIcon,
+-  CpuChipIcon,
+   SwatchIcon,
+   XMarkIcon,
+   UserGroupIcon
+@@ -55,7 +54,6 @@ const navigation: Array<{
+       'jobs-past-coord-view'
+     ]
+   },
+-  { name: 'Resources', route: 'resources', icon: CpuChipIcon, permissions: ['nodes-view'] },
+   { name: 'QOS', route: 'qos', icon: SwatchIcon, permissions: ['qos-view'] },
+   {
+     name: 'Reservations',
+diff --git a/src/components/clusters/ClusterStats.vue b/src/components/clusters/ClusterStats.vue
+index 86f9e3e..2d957c5 100644
+--- a/src/components/clusters/ClusterStats.vue
++++ b/src/components/clusters/ClusterStats.vue
+@@ -10,7 +10,7 @@ import { onMounted, ref } from 'vue'
+ import { useGatewayAPI } from '@/composables/GatewayAPI'
+ import { AuthenticationError } from '@/composables/HTTPErrors'
+ import { useErrorsHandler } from '@/composables/ErrorsHandler'
+-import { ServerIcon, PlayCircleIcon } from '@heroicons/vue/24/outline'
++import { PlayCircleIcon } from '@heroicons/vue/24/outline'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import LoadingSpinner from '@/components/LoadingSpinner.vue'
+ const { clusterName } = defineProps<{ clusterName: string }>()
+@@ -44,12 +44,6 @@ onMounted(() => {
+ <template>
+   <LoadingSpinner v-if="loading" class="animate-pulse text-gray-400" :size="5" />
+   <span v-else-if="cluster.stats" class="hidden text-center md:flex">
+-    <span class="mt-1 w-20 text-xs leading-5 text-gray-500">
+-      <ServerIcon class="h-6 w-full" />
+-      <p class="w-full">
+-        {{ cluster.stats.resources.nodes }} node{{ cluster.stats.resources.nodes > 1 ? 's' : '' }}
+-      </p>
+-    </span>
+     <span class="mt-1 w-20 text-xs leading-5 text-gray-500">
+       <PlayCircleIcon class="h-6 w-full" />
+       <p class="w-full">
 diff --git a/src/components/dashboard/ChartJobsHistogram.vue b/src/components/dashboard/ChartJobsHistogram.vue
 index 46b2550..21ce9e3 100644
 --- a/src/components/dashboard/ChartJobsHistogram.vue
@@ -49,6 +83,81 @@ index 1b5ecbb..a995458 100644
          alt="Loading chart"
        />
        <p
+diff --git a/src/components/job/JobResources.vue b/src/components/job/JobResources.vue
+index c24081d..e53f259 100644
+--- a/src/components/job/JobResources.vue
++++ b/src/components/job/JobResources.vue
+@@ -11,7 +11,6 @@ import { getMBHumanUnit } from '@/composables/gateway/slurm/sizes'
+ import type { SlurmTRES } from '@/composables/gateway/slurm/types'
+ import { extractSlurmTRESResources } from '@/composables/gateway/slurm/tres'
+ import {
+-  ServerIcon,
+   CpuChipIcon,
+   TableCellsIcon,
+   Square3Stack3DIcon
+@@ -27,11 +26,6 @@ const resources = extractSlurmTRESResources(tres)
+   <span v-if="resources.node == -1 && resources.cpu == -1 && resources.memory == -1">∅</span>
+   <dd v-else class="mt-1 text-sm leading-6 text-gray-700 sm:col-span-2 sm:mt-0 dark:text-gray-300">
+     <ul>
+-      <li>
+-        <span class="inline-flex"
+-          ><ServerIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />Nodes: {{ resources.node }}</span
+-        >
+-      </li>
+       <li>
+         <span class="inline-flex"
+           ><CpuChipIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />CPU: {{ resources.cpu }}</span
+diff --git a/src/components/jobs/AcctJobResources.vue b/src/components/jobs/AcctJobResources.vue
+index a19ecbb..82afe00 100644
+--- a/src/components/jobs/AcctJobResources.vue
++++ b/src/components/jobs/AcctJobResources.vue
+@@ -10,22 +10,15 @@
+ import type { SlurmAcctJob } from '@/composables/gateway/slurm/types'
+ import {
+   acctJobAllocatedGPU,
+-  acctJobCPUs,
+-  acctJobResources
++  acctJobCPUs
+ } from '@/composables/gateway/slurm/acctJob'
+-import { ServerIcon, CpuChipIcon, Square3Stack3DIcon } from '@heroicons/vue/24/outline'
++import { CpuChipIcon, Square3Stack3DIcon } from '@heroicons/vue/24/outline'
+
+ const { job } = defineProps<{ job: SlurmAcctJob }>()
+-const jobResources = acctJobResources(job)
+ const gpu = acctJobAllocatedGPU(job)
+-const nodes = jobResources.node >= 0 ? jobResources.node : 0
+ const jobCpus = acctJobCPUs(job)
+ </script>
+ <template>
+-  <span class="mr-2 inline-flex">
+-    <ServerIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />
+-    {{ nodes }}
+-  </span>
+   <span class="mr-2 inline-flex">
+     <CpuChipIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />
+     {{ jobCpus }}
+diff --git a/src/components/jobs/JobResources.vue b/src/components/jobs/JobResources.vue
+index 5447f7f..6d6888c 100644
+--- a/src/components/jobs/JobResources.vue
++++ b/src/components/jobs/JobResources.vue
+@@ -9,16 +9,12 @@
+ <script setup lang="ts">
+ import type { SlurmJob } from '@/composables/gateway/slurm/types'
+ import { jobResourcesGPU } from '@/composables/gateway/slurm/job'
+-import { ServerIcon, CpuChipIcon, Square3Stack3DIcon } from '@heroicons/vue/24/outline'
++import { CpuChipIcon, Square3Stack3DIcon } from '@heroicons/vue/24/outline'
+
+ const { job } = defineProps<{ job: SlurmJob }>()
+ const gpu = jobResourcesGPU(job)
+ </script>
+ <template>
+-  <span class="mr-2 inline-flex">
+-    <ServerIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />
+-    {{ job.node_count.number }}
+-  </span>
+   <span class="mr-2 inline-flex">
+     <CpuChipIcon class="mr-0.5 h-5 w-5" aria-hidden="true" />
+     {{ job.cpus.number }}
 diff --git a/src/components/settings/SettingsCacheMetrics.vue b/src/components/settings/SettingsCacheMetrics.vue
 index b87d2ce..e241f0b 100644
 --- a/src/components/settings/SettingsCacheMetrics.vue
@@ -100,10 +209,20 @@ index 8cad8da..435231d 100644
        config.withCredentials = true
      }
 diff --git a/src/composables/gateway/slurm/types/job.ts b/src/composables/gateway/slurm/types/job.ts
-index 4c9de2c..066cb51 100644
+index 4c9de2c..9411d5e 100644
 --- a/src/composables/gateway/slurm/types/job.ts
 +++ b/src/composables/gateway/slurm/types/job.ts
-@@ -96,6 +96,8 @@ export interface SlurmJob {
+@@ -72,6 +72,9 @@ export interface SlurmJobStep {
+ }
+
+ export interface SlurmJob {
++  can_cancel?: boolean
++  array_job_id?: number | SlurmOptionalNumber
++  array_task_id?: SlurmOptionalNumber
+   account: string
+   cpus: SlurmOptionalNumber
+   gres_detail: string[]
+@@ -96,6 +99,8 @@ export interface SlurmJob {
  export interface SlurmJobDetail {
    account: string
    accrue_time?: SlurmOptionalNumber
@@ -165,6 +284,19 @@ index a00054c..ed84cd4 100644
  app.use(httpPlugin)
 +app.use(router)
  app.mount('#app')
+diff --git a/src/router/index.ts b/src/router/index.ts
+index b745bf0..315da71 100644
+--- a/src/router/index.ts
++++ b/src/router/index.ts
+@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import type { ResourcesLayout, ResourcesRepresentation } from '@/stores/runtime/resources'
+ import { useRuntimeConfiguration } from '@/plugins/runtimeConfiguration'
+-import DashboardView from '@/views/DashboardView.vue'
++import DashboardView from '@/views/LabDashboard.vue'
+ import LoginView from '@/views/LoginView.vue'
+ import OidcCallbackView from '@/views/OidcCallbackView.vue'
+ import AnonymousView from '@/views/AnonymousView.vue'
 diff --git a/src/stores/runtime.ts b/src/stores/runtime.ts
 index 1b7046c..e4be538 100644
 --- a/src/stores/runtime.ts
@@ -186,10 +318,14 @@ index 1b7046c..e4be538 100644
 
    function getCluster(name: string): ClusterDescription {
 diff --git a/src/views/JobView.vue b/src/views/JobView.vue
-index 94085d5..70b4af3 100644
+index 94085d5..325b576 100644
 --- a/src/views/JobView.vue
 +++ b/src/views/JobView.vue
-@@ -23,7 +23,6 @@ import JobFieldComment from '@/components/job/JobFieldComment.vue'
+@@ -19,11 +19,9 @@ import ErrorAlert from '@/components/ErrorAlert.vue'
+ import LoadingSpinner from '@/components/LoadingSpinner.vue'
+ import { HashtagIcon } from '@heroicons/vue/24/outline'
+ import JobFieldRaw from '@/components/job/JobFieldRaw.vue'
+-import JobFieldComment from '@/components/job/JobFieldComment.vue'
  import JobFieldExitCode from '@/components/job/JobFieldExitCode.vue'
  import JobResources from '@/components/job/JobResources.vue'
  import JobRunSelector from '@/components/job/JobRunSelector.vue'
@@ -197,7 +333,20 @@ index 94085d5..70b4af3 100644
  import JobMetricsCharts from '@/components/job/JobMetricsCharts.vue'
  import { useRuntimeStore } from '@/stores/runtime'
  import type { SlurmJobDetail } from '@/composables/gateway/slurm/types'
-@@ -111,6 +110,35 @@ const isPending = computed(() => job.value?.state.current.includes('PENDING') ??
+@@ -42,12 +40,7 @@ const JobsFields = [
+   'wckeys',
+   'priority',
+   'name',
+-  'comments',
+-  'submit-line',
+-  'script',
+-  'workdir',
+   'exit-code',
+-  'nodes',
+   'partition',
+   'qos',
+   'tres-requested',
+@@ -111,6 +104,35 @@ const isPending = computed(() => job.value?.state.current.includes('PENDING') ??
  /* Job control operations are only relevant on the latest run of the job. */
  const isLatestRun = computed(() => selectedRunIndex.value === runs.value.length - 1)
 
@@ -233,7 +382,20 @@ index 94085d5..70b4af3 100644
  const displayTags = ref<Record<JobField, { show: boolean; highlight: boolean }>>({
    user: { show: false, highlight: false },
    group: { show: false, highlight: false },
-@@ -138,20 +166,14 @@ const jobFieldsContent = computed(
+@@ -118,12 +140,7 @@ const displayTags = ref<Record<JobField, { show: boolean; highlight: boolean }>>
+   wckeys: { show: false, highlight: false },
+   priority: { show: false, highlight: false },
+   name: { show: false, highlight: false },
+-  comments: { show: false, highlight: false },
+-  'submit-line': { show: false, highlight: false },
+-  script: { show: false, highlight: false },
+-  workdir: { show: false, highlight: false },
+   'exit-code': { show: false, highlight: false },
+-  nodes: { show: false, highlight: false },
+   partition: { show: false, highlight: false },
+   qos: { show: false, highlight: false },
+   'tres-allocated': { show: false, highlight: false },
+@@ -138,20 +155,14 @@ const jobFieldsContent = computed(
          id: 'user',
          label: 'User',
          component: JobFieldRaw,
@@ -256,7 +418,45 @@ index 94085d5..70b4af3 100644
        },
        {
          id: 'wckeys',
-@@ -272,13 +294,11 @@ onMounted(() => {
+@@ -166,37 +177,12 @@ const jobFieldsContent = computed(
+         props: { field: job.value.priority.number }
+       },
+       { id: 'name', label: 'Name', component: JobFieldRaw, props: { field: job.value.name } },
+-      {
+-        id: 'comments',
+-        label: 'Comments',
+-        component: JobFieldComment,
+-        props: { comment: job.value.comment }
+-      },
+-      {
+-        id: 'submit-line',
+-        label: 'Submit line',
+-        component: JobFieldRaw,
+-        props: { field: job.value.submit_line, monospace: true }
+-      },
+-      {
+-        id: 'script',
+-        label: 'Script',
+-        component: JobFieldRaw,
+-        props: { field: job.value.script }
+-      },
+-      {
+-        id: 'workdir',
+-        label: 'Working directory',
+-        component: JobFieldRaw,
+-        props: { field: job.value.working_directory, monospace: true }
+-      },
+       {
+         id: 'exit-code',
+         label: 'Exit Code',
+         component: JobFieldExitCode,
+         props: { exit_code: job.value.exit_code }
+       },
+-      { id: 'nodes', label: 'Nodes', component: JobFieldRaw, props: { field: job.value.nodes } },
+       {
+         id: 'partition',
+         label: 'Partition',
+@@ -272,13 +258,11 @@ onMounted(() => {
           are vertically aligned. -->
      <div class="flex items-center justify-between">
        <JobBackButton :cluster="cluster" />
@@ -275,6 +475,70 @@ index 94085d5..70b4af3 100644
      </div>
      <ErrorAlert v-if="unable"
        >Unable to retrieve job {{ id }} from cluster
+diff --git a/src/views/JobsView.vue b/src/views/JobsView.vue
+index 6b12bb1..e7718ec 100644
+--- a/src/views/JobsView.vue
++++ b/src/views/JobsView.vue
+@@ -7,7 +7,8 @@
+ -->
+
+ <script setup lang="ts">
+-import { onMounted, watch, computed } from 'vue'
++import CancelJob from "./CancelJob.vue"
++import { onMounted, watch, computed, ref } from 'vue'
+ import { useRoute } from 'vue-router'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import { useClusterDataPoller } from '@/composables/DataPoller'
+@@ -34,6 +35,13 @@ import { ArchiveBoxIcon, PlusIcon, WindowIcon } from '@heroicons/vue/24/outline'
+
+ const { cluster } = defineProps<{ cluster: string }>()
+
++const confirmation = ref<InstanceType<typeof CancelJob>>()
++const stopped = ref('')
++function cancelled(id: string) {
++  stopped.value = id
++  poller.setCluster(cluster)
++}
++
+ const route = useRoute()
+ const runtimeStore = useRuntimeStore()
+ const { updateQueryParameters, setupFilterQuerySync } = useJobsPageQuery('jobs')
+@@ -86,6 +94,10 @@ onMounted(() => {
+     :breadcrumb="[{ title: 'Jobs', routeName: 'jobs' }, { title: 'Active' }]"
+   >
+     <div>
++      <CancelJob ref="confirmation" @cancelled="cancelled" />
++      <p v-if="stopped" role="status" class="rounded-md bg-emerald-50 p-3 text-emerald-900">
++        ジョブ #{{ stopped }} を停止しました。
++      </p>
+       <JobsFiltersPanel :cluster="cluster" :nb-jobs="sortedJobs.length" />
+
+       <div class="mx-auto flex items-center justify-between">
+@@ -156,7 +168,7 @@ onMounted(() => {
+         <InfoAlert v-else-if="sortedJobs.length == 0"
+           >No jobs found on cluster <span class="font-medium">{{ cluster }}</span></InfoAlert
+         >
+-        <div v-else class="-mx-4 -my-2 overflow-x-auto sm:-mx-6 lg:-mx-8 xl:overflow-x-clip">
++        <div v-else class="-mx-4 -my-2 overflow-x-auto sm:-mx-6 lg:-mx-8">
+           <div class="inline-block min-w-full py-2 align-middle">
+             <table class="w-full min-w-full divide-y divide-gray-300 dark:divide-gray-500">
+               <thead>
+@@ -280,7 +292,14 @@ onMounted(() => {
+                       {{ job.state_reason }}
+                     </span>
+                   </td>
+-                  <td class="h-full text-right font-medium">
++                  <td class="h-full text-right font-medium whitespace-nowrap">
++                    <button
++                      v-if="job.can_cancel"
++                      type="button"
++                      :aria-label="'ジョブ ' + job.job_id + ' を停止'"
++                      class="mr-3 rounded-md border border-red-300 px-3 py-1.5 text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950"
++                      @click="stopped = ''; confirmation?.open(job)"
++                    >停止</button>
+                     <RouterLink
+                       :to="{ name: 'job', params: { cluster: cluster, id: job.job_id } }"
+                       class="hover:text-slurmweb-dark hover:dark:text-slurmweb"
 diff --git a/src/views/SignoutView.vue b/src/views/SignoutView.vue
 index fb4c672..9c16000 100644
 --- a/src/views/SignoutView.vue
@@ -310,8 +574,171 @@ index fb4c672..9c16000 100644
 -  <main>Bye!</main>
 +  <main>Signing out…</main>
  </template>
+diff --git a/tests/components/clusters/ClusterStats.spec.ts b/tests/components/clusters/ClusterStats.spec.ts
+index 26c87ec..9b3a7a3 100644
+--- a/tests/components/clusters/ClusterStats.spec.ts
++++ b/tests/components/clusters/ClusterStats.spec.ts
+@@ -64,7 +64,7 @@ describe('ClusterStats.vue', () => {
+
+     // Check presence of stats information
+     const infoText = wrapper.text()
+-    expect(infoText).toContain(' nodes')
++    expect(infoText).not.toContain('node')
+     expect(infoText).toContain(' job')
+     // Check stats information is stored in runtime store
+     expect(useRuntimeStore().getCluster('foo').stats).toEqual(stats)
+diff --git a/tests/components/job/JobResources.spec.ts b/tests/components/job/JobResources.spec.ts
+index 59d5492..b25c26c 100644
+--- a/tests/components/job/JobResources.spec.ts
++++ b/tests/components/job/JobResources.spec.ts
+@@ -36,11 +36,10 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('li')
+-    expect(items.length).toBe(4)
+-    expect(items[0].text()).toBe('Nodes: 1')
+-    expect(items[1].text()).toBe('CPU: 128')
+-    expect(items[2].text()).toBe('Memory: 64GB')
+-    expect(items[3].text()).toBe('GPU: 4')
++    expect(items.length).toBe(3)
++    expect(items[0].text()).toBe('CPU: 128')
++    expect(items[1].text()).toBe('Memory: 64GB')
++    expect(items[2].text()).toBe('GPU: 4')
+   })
+   test('job without gpu', () => {
+     const wrapper = mount(JobResources, {
+@@ -75,10 +74,9 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('li')
+-    expect(items.length).toBe(3)
+-    expect(items[0].text()).toBe('Nodes: 1')
+-    expect(items[1].text()).toBe('CPU: 128')
+-    expect(items[2].text()).toBe('Memory: 64GB')
++    expect(items.length).toBe(2)
++    expect(items[0].text()).toBe('CPU: 128')
++    expect(items[1].text()).toBe('Memory: 64GB')
+   })
+   test('job with unreliable gpus count', () => {
+     const wrapper = mount(JobResources, {
+@@ -113,7 +111,7 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('li')
+-    expect(items.length).toBe(4)
+-    expect(items[3].text()).toBe('GPU: 4 ~')
++    expect(items.length).toBe(3)
++    expect(items[2].text()).toBe('GPU: 4 ~')
+   })
+ })
+diff --git a/tests/components/jobs/AcctJobResources.spec.ts b/tests/components/jobs/AcctJobResources.spec.ts
+index 7dfc732..54e4661 100644
+--- a/tests/components/jobs/AcctJobResources.spec.ts
++++ b/tests/components/jobs/AcctJobResources.spec.ts
+@@ -27,7 +27,7 @@ function acctJobFixture(overrides: Partial<SlurmAcctJob> = {}): SlurmAcctJob {
+ }
+
+ describe('AcctJobResources.vue', () => {
+-  test('displays nodes, cpus and gpus from allocated TRES', () => {
++  test('displays only cpus and gpus from allocated TRES', () => {
+     const job = acctJobFixture({
+       tres: {
+         allocated: [
+@@ -42,10 +42,9 @@ describe('AcctJobResources.vue', () => {
+     const wrapper = mount(AcctJobResources, { props: { job } })
+     const items = wrapper.findAll('span.inline-flex')
+
+-    expect(items.length).toBe(3)
+-    expect(items[0].text()).toBe('4')
+-    expect(items[1].text()).toBe('16')
+-    expect(items[2].text()).toBe('2')
++    expect(items.length).toBe(2)
++    expect(items[0].text()).toBe('16')
++    expect(items[1].text()).toBe('2')
+   })
+
+   test('hides gpu span when no gpu is allocated', () => {
+@@ -54,12 +53,11 @@ describe('AcctJobResources.vue', () => {
+     })
+     const items = wrapper.findAll('span.inline-flex')
+
+-    expect(items.length).toBe(2)
+-    expect(items[0].text()).toBe('2')
+-    expect(items[1].text()).toBe('8')
++    expect(items.length).toBe(1)
++    expect(items[0].text()).toBe('8')
+   })
+
+-  test('shows zero nodes when node TRES is missing', () => {
++  test('shows only cpus when node TRES is missing', () => {
+     const job = acctJobFixture({
+       tres: {
+         allocated: [{ type: 'cpu', name: '', id: 1, count: 4 }],
+@@ -70,8 +68,7 @@ describe('AcctJobResources.vue', () => {
+     const wrapper = mount(AcctJobResources, { props: { job } })
+     const items = wrapper.findAll('span.inline-flex')
+
+-    expect(items[0].text()).toBe('0')
+-    expect(items[1].text()).toBe('4')
++    expect(items[0].text()).toBe('4')
+   })
+
+   test('sums typed gpu gres entries', () => {
+@@ -89,6 +86,6 @@ describe('AcctJobResources.vue', () => {
+     const wrapper = mount(AcctJobResources, { props: { job } })
+     const items = wrapper.findAll('span.inline-flex')
+
+-    expect(items[2].text()).toBe('6')
++    expect(items[1].text()).toBe('6')
+   })
+ })
+diff --git a/tests/components/jobs/JobResources.spec.ts b/tests/components/jobs/JobResources.spec.ts
+index ce0659d..1f4fe9b 100644
+--- a/tests/components/jobs/JobResources.spec.ts
++++ b/tests/components/jobs/JobResources.spec.ts
+@@ -15,10 +15,9 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('span')
+-    expect(items.length).toBe(3)
+-    expect(items[0].text()).toBe('4')
+-    expect(items[1].text()).toBe('16')
+-    expect(items[2].text()).toBe('2')
++    expect(items.length).toBe(2)
++    expect(items[0].text()).toBe('16')
++    expect(items[1].text()).toBe('2')
+   })
+   test('job without gpus', () => {
+     const job = { ...jobs[0] }
+@@ -31,9 +30,8 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('span')
+-    expect(items.length).toBe(2)
+-    expect(items[0].text()).toBe('2')
+-    expect(items[1].text()).toBe('8')
++    expect(items.length).toBe(1)
++    expect(items[0].text()).toBe('8')
+   })
+   test('job with gpus unreliable', () => {
+     const job = { ...jobs[0] }
+@@ -49,10 +47,9 @@ describe('JobResources.vue', () => {
+       }
+     })
+     const items = wrapper.findAll('span')
+-    expect(items.length).toBe(4)
+-    expect(items[0].text()).toBe('4')
+-    expect(items[1].text()).toBe('16')
+-    expect(items[2].text()).toBe('16 ~')
+-    expect(items[3].text()).toBe('~')
++    expect(items.length).toBe(3)
++    expect(items[0].text()).toBe('16')
++    expect(items[1].text()).toBe('16 ~')
++    expect(items[2].text()).toBe('~')
+   })
+ })
 diff --git a/tests/views/JobView.spec.ts b/tests/views/JobView.spec.ts
-index 7ce18f3..08de342 100644
+index 7ce18f3..71e5c20 100644
 --- a/tests/views/JobView.spec.ts
 +++ b/tests/views/JobView.spec.ts
 @@ -1,12 +1,11 @@
@@ -349,7 +776,7 @@ index 7ce18f3..08de342 100644
    test('display job details', () => {
      mockClusterDataPoller.data.value = jobRunning
      mockClusterDataPoller.loaded.value = true
-@@ -58,21 +60,13 @@ describe('JobView.vue', () => {
+@@ -58,26 +60,16 @@ describe('JobView.vue', () => {
      expect(backButton.text()).toBe('Back to jobs')
      // Check some jobs fields
 
@@ -374,7 +801,36 @@ index 7ce18f3..08de342 100644
      // Fields without RouterLink should have text directly accessible
      expect(wrapper.get('dl div#group dd').text()).toBe(jobRunning.group)
      expect(wrapper.get('dl div#priority dd').text()).toBe(jobRunning.priority.number.toString())
-@@ -214,62 +208,42 @@ describe('JobView.vue', () => {
+-    expect(wrapper.get('dl div#workdir dd').text()).toBe(jobRunning.working_directory)
+-    expect(wrapper.get('dl div#nodes dd').text()).toBe(jobRunning.nodes)
+     expect(wrapper.get('dl div#partition dd').text()).toBe(jobRunning.partition)
+     expect(wrapper.get('dl div#qos dd').text()).toBe(jobRunning.qos)
+   })
+@@ -146,7 +138,6 @@ describe('JobView.vue', () => {
+     })
+     const selector = wrapper.getComponent(JobRunSelector)
+     expect(selector.get('#run-label').text()).toBe('Run 2 of 2')
+-    expect(wrapper.get('dl div#nodes dd').text()).toBe(jobRequeued.nodes)
+     expect(wrapper.getComponent(JobStatusBadge).props('status')).toEqual(jobRequeued.state.current)
+   })
+   test('display previous run of requeued job selected in URL', () => {
+@@ -162,7 +153,6 @@ describe('JobView.vue', () => {
+     })
+     const selector = wrapper.getComponent(JobRunSelector)
+     expect(selector.get('#run-label').text()).toBe('Run 1 of 2')
+-    expect(wrapper.get('dl div#nodes dd').text()).toBe(previousRun.nodes)
+     expect(wrapper.get('dl div#exit-code dd').text()).toContain(previousRun.exit_code.status[0])
+     expect(wrapper.getComponent(JobStatusBadge).props('status')).toEqual(['NODE_FAIL'])
+   })
+@@ -177,7 +167,6 @@ describe('JobView.vue', () => {
+       }
+     })
+     expect(wrapper.getComponent(JobRunSelector).get('#run-label').text()).toBe('Run 2 of 2')
+-    expect(wrapper.get('dl div#nodes dd').text()).toBe(jobRequeued.nodes)
+   })
+   test('select previous run of requeued job in URL', async () => {
+     mockClusterDataPoller.data.value = jobRequeued as unknown as SlurmJobDetail
+@@ -214,62 +203,42 @@ describe('JobView.vue', () => {
        hash: ''
      })
    })
@@ -459,3 +915,47 @@ index 7ce18f3..08de342 100644
    })
    test('display job metrics charts for started job', () => {
      mockClusterDataPoller.data.value = jobRunning
+diff --git a/tests/views/JobsView.spec.ts b/tests/views/JobsView.spec.ts
+index 8c1426a..08ce8fe 100644
+--- a/tests/views/JobsView.spec.ts
++++ b/tests/views/JobsView.spec.ts
+@@ -1,5 +1,5 @@
+ import { describe, test, expect, beforeEach, vi } from 'vitest'
+-import { mount } from '@vue/test-utils'
++import { flushPromises, mount } from '@vue/test-utils'
+ import { useRuntimeStore } from '@/stores/runtime'
+ import JobsView from '@/views/JobsView.vue'
+ import ClusterMainLayout from '@/components/ClusterMainLayout.vue'
+@@ -62,6 +62,32 @@ describe('JobView.vue', () => {
+     const lines = table.findAll('tbody tr')
+     expect(lines.length).toBeGreaterThan(1)
+   })
++  test('only authorised rows open a confirmation before cancellation', async () => {
++    const id = String(jobs[0].job_id)
++    mockClusterDataPoller.data.value = [{ ...jobs[0], can_cancel: true }, jobs[1]]
++    const wrapper = mount(JobsView, { props: { cluster: 'foo' } })
++    const buttons = wrapper.findAll('tbody button[aria-label$="を停止"]')
++    expect(buttons).toHaveLength(1)
++    const preview = vi.fn().mockResolvedValue({
++      ok: true, json: async () => ({ id, owner: 'student', name: 'training', state: 'RUNNING' })
++    })
++    vi.stubGlobal('fetch', preview)
++    const dialog = wrapper.get('dialog')
++    dialog.element.showModal = vi.fn()
++    try {
++      await buttons[0].trigger('click')
++      await flushPromises()
++      expect(dialog.element.showModal).toHaveBeenCalledOnce()
++      expect(dialog.text()).toContain('training')
++      expect(dialog.text()).toContain('student')
++      expect(dialog.get('input[type="password"]').attributes()).toHaveProperty('required')
++      expect(preview).toHaveBeenCalledOnce()
++      expect(preview.mock.calls[0][1].method).toBeUndefined()
++    } finally {
++      vi.unstubAllGlobals()
++      wrapper.unmount()
++    }
++  })
+   test('show error alert when unable to retrieve jobs', () => {
+     mockClusterDataPoller.unable.value = true
+     const wrapper = mount(JobsView, {

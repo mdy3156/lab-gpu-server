@@ -53,7 +53,7 @@ class SlurmWebTest(unittest.TestCase):
             self.assertEqual(response.code, 303)
         status, html = self.request("/")
         self.assertEqual(status, 200)
-        self.assertIn(b'href="/status/hardware/"', html)
+        self.assertNotIn(b'href="/status/hardware/"', html)
         status, result = self.request("/api/pam/session")
         self.assertEqual(status, 200)
         user = os.environ["LAB_STATUS_TEST_USER"]
@@ -71,14 +71,12 @@ class SlurmWebTest(unittest.TestCase):
         self.assertEqual(status, 200)
         queue = json.loads(result)
         self.assertIsInstance(queue, list)
-        if "jobs-view" not in actions:
-            self.assertTrue(all(job["user_name"] == user for job in queue))
+        self.assertIn("jobs-view", actions)
         status, result = self.request(jobs + "/past?hours=24")
         self.assertEqual(status, 200)
         history = json.loads(result)
         self.assertIsInstance(history, list)
-        if "jobs-past-view" not in actions:
-            self.assertTrue(all(job["user"] == user for job in history))
+        self.assertIn("jobs-past-view", actions)
         if queue:
             job_id = queue[0]["job_id"]
             detail = f'{agent}/job/{job_id}'
@@ -90,8 +88,10 @@ class SlurmWebTest(unittest.TestCase):
         self.assertEqual(self.request(jobs, method="POST")[0], 405)
         for resource in ("stats", "nodes", "partitions"):
             self.assertEqual(self.request(f"{agent}/{resource}")[0], 200)
-        status, html = self.request("/hardware/")
-        self.assertEqual(status, 200)
-        self.assertIn("CPU・RAM の実使用率".encode(), html)
+        self.assertEqual(self.request("/hardware/")[0], 302)
+        for path, field in (("/api/hardware", "gpus"), ("/api/storage", "used")):
+            status, body = self.request(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(field, json.loads(body))
         self.cookies.clear()
         self.assertEqual(self.request(jobs)[0], 302)

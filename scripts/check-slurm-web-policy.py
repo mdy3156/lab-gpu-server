@@ -31,12 +31,13 @@ def verify(cluster):
     clusters = fetch("clusters")
     if len(clusters) != 1 or clusters[0]["name"] != cluster:
         raise ValueError("Expected one authenticated cluster")
-    expected = {"stats-view", "nodes-view", "partitions-view", "jobs-own-view", "jobs-past-own-view"}
+    expected = {"stats-view", "nodes-view", "partitions-view", "jobs-view", "jobs-past-view"}
     if set(clusters[0]["permissions"]["actions"]) != expected:
         raise ValueError("Unexpected effective permissions for a regular user")
     for path in ("jobs", "jobs/past?hours=1"):
-        if fetch(f"agents/{cluster}/{path}") != []:
-            raise ValueError("Unexpected records in the empty user scope")
+        records = fetch(f"agents/{cluster}/{path}")
+        if not isinstance(records, list) or any(job.get("can_cancel") for job in records):
+            raise ValueError("Unexpected control permissions for the setup probe")
 
 
 if __name__ == "__main__":

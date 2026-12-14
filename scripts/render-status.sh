@@ -13,14 +13,11 @@ if [[ -L resources || ! -d resources || ! -O resources || $(stat -c '%a' -- reso
     exit 1
 fi
 cd resources
-trap 'rm -f -- index.html' ERR
-trap 'rm -f -- index.html; exit 1' HUP INT TERM
-if [[ -L index.html ]]; then
-    rm -f -- index.html
-fi
-html=$(mktemp .status.XXXXXXXX)
-trap 'rm -f -- "$html"' EXIT
-python3 "$scripts/render_status.py" > "$html"
-test -s "$html"
-chmod 0640 "$html"
-mv -fT -- "$html" index.html
+trap 'rm -f -- dashboard.json' ERR
+trap 'rm -f -- dashboard.json; exit 1' HUP INT TERM
+snapshot=$(mktemp .status.XXXXXXXX)
+trap 'rm -f -- "$snapshot"' EXIT
+python3 "$scripts/render_status.py" > "$snapshot"
+test -s "$snapshot"
+chmod 0640 "$snapshot"
+mv -fT -- "$snapshot" dashboard.json
