@@ -7,7 +7,6 @@
 - [docs/usage.md](docs/usage.md)（学生向け利用手順）
 - [docs/slurm-single-node.md](docs/slurm-single-node.md)（管理者向け Slurm 単体構築・導入手順）
 - [docs/dashboard.md](docs/dashboard.md)（Slurm-web の導入・更新・切り戻し・24.04 からの移行注意）
-- [docs/mail.md](docs/mail.md)（管理者向けメール通知）
 
 ## 対象環境と前提バージョン
 
@@ -66,14 +65,14 @@ cd ~/lab-gpu-server-admin
 
 ### 2. OS パッケージの導入
 
-必要な基本パッケージを導入します。SMTP リレーを使う場合は `ca-certificates`（SASL 利用時は `libsasl2-modules` も）を追加してください。
+必要な基本パッケージを導入します。
 
 ```bash
 sudo apt-get update
 sudo apt-get install --no-remove dbus curl munge mariadb-server postfix bsd-mailx
 ```
 
-新規構築の Postfix では、大学の SMTP リレー情報が分かるまで `Local only` を選択してください。既存のメール設定は不用意に上書きしないでください。
+メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。Slurm の[通知先と通知のタイミング](docs/usage.md#メール通知を一度だけ設定する)は利用者ごとに指定できます。
 
 JupyterHub を利用する場合は次も導入します。
 
@@ -111,12 +110,9 @@ sudo test -e /etc/lab-server/setup.conf || sudo install -m 600 config/setup.conf
 sudoedit /etc/lab-server/setup.conf
 ```
 
-標準では `./setup.sh` が JupyterHub、Slurm-web、PAM ポータル、Nginx を管理します。Slurm は設定がないときに構成し、既存環境でも Linux ユーザーを自動登録します。サーバーを移すときは次の項目と `config/lab-server.toml` のリソース配分を確認してください。
+ホスト名と TLS 証明書を変更する場合は `LAB_SERVER_NAME`、`LAB_SERVER_TLS_CERT`、`LAB_SERVER_TLS_KEY` を指定します。空欄なら既存の設定を引き継ぎます。サーバーを移すときは `config/lab-server.toml` のリソース配分も確認してください。
 
-| 項目 | 既定の動作 |
-| --- | --- |
-| `LAB_SERVER_NAME`、`LAB_SERVER_TLS_CERT`、`LAB_SERVER_TLS_KEY` | 空欄なら既存のホスト名、証明書、秘密鍵を引き継ぎます。 |
-| `SMTP_HOST`、`SMTP_PORT`、`SMTP_WRAPPER`、`SMTP_SASL` | [大学のメールリレー](docs/mail.md)を設定するときだけ指定します。`SMTP_HOST` が空なら Postfix の設定を維持します。 |
+標準では `./setup.sh` が JupyterHub、Slurm-web、PAM ポータル、Nginx を管理します。Slurm は設定がないときに構成し、既存環境でも Linux ユーザーを自動登録します。
 
 既存の `setup.conf` は上書きされません。`MANAGE_HUB=yes`、`MANAGE_SLURM=auto`、`MANAGE_WEB=yes` の行は削除しても動作は同じです。これらの項目を別の値に変更している場合は、その指定が引き続き有効です。
 
@@ -203,7 +199,7 @@ idle_timeout_seconds = 0
 
 Ubuntu 26.04 (amd64) の検証環境で、Python 3.14・JupyterHub 6.2.0・BatchSpawner 1.3.0・configurable-http-proxy 4.6.3 の組み合わせと、設定適用・バックアップ復元を確認しています。
 
-Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。Postfix では、大学の SMTP リレーを設定せずにローカルユーザーのメールボックスへ配送できることを確認しました。本番環境での操作、OS 更新、物理 GPU、学内 VPN、外部へのメール配送は未検証です。
+Ubuntu 26.04 amd64 の検証では、単体 Slurm deb パッケージ 6 個のビルドと、実物の `slurmctld`、`slurmdbd`、MariaDB、REST `0.0.46` による構成および再実行を確認しました。この Slurm 構成試験では `slurmd` と `systemd` を模擬しており、NVML ヘッダは含まれていません。また、使い捨ての Ubuntu 26.04（実 systemd・Slurm 26.11・MariaDB）環境では、既存ローカルユーザーの初回登録、`adduser` 後の自動登録、および新規ユーザーへの既定 `lab` アカウント付与を確認しています。研究室のサーバーでは、Slurm ジョブの開始と終了の通知が大学のメールアドレスに届くことを確認しました。
 
 Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26.11.0、Slurm-web 8.0.0 公式 deb、Gunicorn を使用し、GPU を模擬しました。一般ユーザーと管理者のジョブ・履歴表示、テストジョブの操作、保守画面への退避、設定復元と TLS 証明書の再利用、443 での `/status/` の直接表示、Hub の有無による切替を確認しました。同じ環境で JupyterHub 6.2.0 を併用して `./setup.sh --local` を 2 回実行し、Hub ログイン画面の HTTP 200、PID の維持、dpkg の status ファイルと Rackslab の APT ソースのハッシュが変わらないことを確認しました。
 
@@ -213,4 +209,3 @@ Ubuntu 26.04 の Web 検証コンテナでは、systemd、Nginx、PAM、Slurm 26
 - Ubuntu 24.04 から 26.04 への OS アップグレード手順
 - 物理 GPU 環境での GPU 隔離・枚数割当・Notebook 実行・ハードウェア監視表示
 - 大学 VPN 経由の HTTPS（443 番ポート）の接続元制限
-- 大学の SMTP リレーを用いた実際のメール配送と通知受信

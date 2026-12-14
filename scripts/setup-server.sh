@@ -92,8 +92,9 @@ while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in ''|'#'*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY|SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL) ;;
-    PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_443_CONFIRMED|PORTAL_VPN_8443_CONFIRMED|SLURM_USERS|SLURM_SYNC_USERS|SSH_USERS|ENABLE_SSH)
+    MANAGE_HUB|MANAGE_SLURM|MANAGE_WEB|LAB_SERVER_NAME|LAB_SERVER_TLS_CERT|LAB_SERVER_TLS_KEY) ;;
+    PORTAL_USERS|PORTAL_ADMINS|PORTAL_VPN_443_CONFIRMED|PORTAL_VPN_8443_CONFIRMED|SLURM_USERS|SLURM_SYNC_USERS|SSH_USERS|ENABLE_SSH|\
+    SMTP_HOST|SMTP_PORT|SMTP_WRAPPER|SMTP_SASL)
       if [[ $key == PORTAL_USERS ]]; then legacy_users=${line#*=}; fi
       echo "廃止済みの $key は無視します。$site から削除できます。" >&2
       continue ;;
@@ -106,7 +107,7 @@ done < "$site"
 MANAGE_HUB=${MANAGE_HUB:-yes}
 MANAGE_WEB=${MANAGE_WEB:-yes}
 MANAGE_SLURM=${MANAGE_SLURM:-auto}
-for key in MANAGE_HUB MANAGE_WEB SMTP_WRAPPER SMTP_SASL; do
+for key in MANAGE_HUB MANAGE_WEB; do
   case ${!key:-no} in yes|no) ;; *) fail "$key は yes/no で指定してください。" ;; esac
 done
 
@@ -148,7 +149,6 @@ if [[ $MANAGE_HUB == yes ]]; then
   bash scripts/check-prerequisites.sh hub > "$backup/hub-versions"
 fi
 
-bash scripts/check-prerequisites.sh mail
 manage_slurm=0
 case $MANAGE_SLURM in
   auto) if [[ ! -s /etc/slurm/slurm.conf ]]; then manage_slurm=1; fi ;;
@@ -208,7 +208,6 @@ if [[ $MANAGE_SLURM != no ]]; then
 elif (( sync_installed )); then
   echo "Slurm 自動登録を無効化（既存の所属は維持）"
 fi
-echo "SMTP: ${SMTP_HOST:-変更なし}"
 echo "Hub 更新=$hub_change  Slurm 構成変更=$manage_slurm  Web 管理=$web（1=有効）"
 ask "上記の構成で研究室の設定を適用しますか？ [y/N]" n || exit 0
 sync_to_install_dir() {
@@ -323,7 +322,6 @@ if [[ $MANAGE_HUB == yes ]]; then
 fi
 trap - EXIT HUP INT TERM
 if (( web )); then LAB_SERVER_CONFIG="$config" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
-if [[ -n ${SMTP_HOST:-} ]]; then bash scripts/setup-mail.sh "$backup"; fi
 if [[ $MANAGE_SLURM != no ]]; then
   systemctl daemon-reload
   systemctl enable --now "$INSTALL_DIR/systemd/lab-slurm-users.path" "$INSTALL_DIR/systemd/lab-slurm-users.service"

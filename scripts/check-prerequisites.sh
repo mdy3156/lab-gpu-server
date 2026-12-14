@@ -81,10 +81,5 @@ for line in Path(sys.argv[1]).read_text().splitlines():
     print(f"{requirement.name}=={installed}")
 PY
         ;;
-    mail)
-        if [[ -n ${SMTP_HOST:-} ]]; then
-            required postfix bsd-mailx ca-certificates
-            if [[ ${SMTP_SASL:-no} == yes ]]; then required libsasl2-modules; fi
-        fi ;;
-    *) fail "Usage: $0 {platform|slurm|web|hub|mail}" ;;
+    *) fail "Usage: $0 {platform|slurm|web|hub}" ;;
 esac

@@ -4,10 +4,3 @@
 LAB_SERVER_NAME=
 LAB_SERVER_TLS_CERT=
 LAB_SERVER_TLS_KEY=
-
-# 大学のメールリレーを設定する場合はホスト名とポートを指定する。
-# SMTP_HOST が空なら Postfix の設定は変更しない。
-SMTP_HOST=
-SMTP_PORT=
-SMTP_WRAPPER=no
-SMTP_SASL=no

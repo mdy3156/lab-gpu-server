@@ -61,7 +61,10 @@ if setup >/root/restricted.log 2>&1; then exit 1; fi
 grep -q 'PORTAL_USERS による制限' /root/restricted.log
 sed -i '/^MANAGE_WEB=yes$/d' /etc/lab-server/setup.conf
 sed -i 's/^PORTAL_USERS=.*/PORTAL_USERS=/' /etc/lab-server/setup.conf
-setup >/root/standalone.log
+printf '%s\n' SMTP_HOST=retired.invalid SMTP_PORT=587 SMTP_WRAPPER=no SMTP_SASL=yes >> /etc/lab-server/setup.conf
+setup >/root/standalone.log 2>&1
+grep -q 'SMTP_HOST は無視します' /root/standalone.log
+sed -i '/^SMTP_/d' /etc/lab-server/setup.conf
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv
 test ! -e /opt/lab-server/requirements.txt && test -e /opt/lab-server/config/lab-server.toml
 sed -i '/^MANAGE_HUB=no$/d' /etc/lab-server/setup.conf

@@ -2,7 +2,7 @@
 
 この手順書は、Ubuntu 26.04 (amd64) の単一ノード環境へ SchedMD 版 Slurm 26.11.0 を導入および構成するための資料です。システム全体の概要と他の手順書への案内は [README.md](../README.md) を参照してください。
 
-本番環境での実操作、OS 更新、物理 GPU での動作、学内 VPN 経由の接続、メール配送については未検証です。実運用へ適用する際は、必ず実機で動作を確認してください。
+本番環境での実操作、OS 更新、物理 GPU での動作、学内 VPN 経由の接続については未検証です。実運用へ適用する際は、必ず実機で動作を確認してください。
 
 旧版 23.11 からの自動段階更新および `/opt/slurm` からの自動切替は廃止しました。旧版（コミット `17d2dca`）での更新や切替が途中で中断している場合は、新手順へ進まず、まず旧版の手順とスクリプトで復旧を完了してください。
 
@@ -19,7 +19,7 @@
 - `slurm-smd-slurmdbd`
 - `slurm-smd-slurmrestd`
 
-サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。メールリレーや通知設定の詳細は `docs/mail.md` を参照してください。
+サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。Slurm は `MailProg=/usr/bin/mail` で通知を送ります。既存環境で[利用者ごとの通知設定](usage.md#メール通知を一度だけ設定する)を使うには、`CliFilterPlugins` に既存のプラグインを残して `cli_filter/user_defaults` を追加してください。
 
 作業の前に、リポジトリのルートで `bash scripts/check-env.sh` を実行し、OS の版、`slurmd -C` の CPU とメモリ構成、NVIDIA ドライバーと GPU 枚数を確認します。既に Slurm を運用している場合は、`scontrol show node` と `scontrol show config` の出力も控えておきます。
 
