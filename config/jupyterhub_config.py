@@ -96,7 +96,7 @@ c.Spawner.options_form = (
     f'<select class="form-control" id="profile" name="profile" required>{choices}</select>'
     '<label><input type="checkbox" name="notify_end" value="yes"> '
     'このセッションの終了時にメールを受け取る</label>'
-    '<p>通知先は事前にターミナルで <code>slurm-mail set</code> を実行して登録してください。</p>'
+    '<p>大学のメールで受け取るには、事前に <code>~/.forward</code> に転送先を設定してください。</p>'
 )
 
 

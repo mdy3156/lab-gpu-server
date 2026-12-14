@@ -55,14 +55,22 @@ Ubuntu 26.04 の Python 3.14 へ移行する前は、現在のユーザ仮想環
 
 ## メール通知を一度だけ設定する
 
-**宛先は一度だけ登録し、終了メールを受け取るかはジョブごとに選びます。** SSH または JupyterLab のターミナルで、`sudo` を使わずに実行します。
+**終了メールを受け取るかはジョブごとに選びます。** Slurm は既定でジョブを投入した Linux ユーザー宛てに通知します。大学のメールで受け取るには、SSH または JupyterLab のターミナルで自分の転送先を一度だけ設定します。`sudo` は不要です。
+
+**注意**　[Postfix の転送設定](https://www.postfix.org/local.8.html)は、Slurm 以外の自分宛てのローカルメールにも適用されます。Slurm の通知だけを転送する場合は `~/.forward` を作らず、`~/.slurm/defaults` に `mail-user=your-name@example.edu` だけを設定してください。
 
 ```bash
-slurm-mail set   # 表示された入力欄に自分のメールアドレスを入力
-slurm-mail       # 登録した宛先を確認
+nano ~/.forward
+chmod 600 ~/.forward
 ```
 
-変更するときはもう一度 `slurm-mail set`、削除するときは `slurm-mail clear` を実行します。`set` と `clear` は [`~/.slurm/defaults`](../slurm/user-defaults.example) の共通の `mail-user` と `mail-type` を更新し、以前の一律通知設定を解除します。ほかの設定はそのまま残ります。変更は次のジョブから有効です。
+新規作成なら、自分のメールアドレスを 1 行だけ書いて保存します。既存の転送設定がある場合は内容を確認してから編集してください。
+
+```text
+your-name@example.edu
+```
+
+以前の設定から移行する場合は、`~/.slurm/defaults` にある `mail-user`（宛先の上書き）と `mail-type`（全ジョブへの通知指定）を確認し、不要な行だけを削除してください。
 
 ### ジョブごとに終了メールを選ぶ
 

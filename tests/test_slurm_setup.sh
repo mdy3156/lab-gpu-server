@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 docker run --rm -i -v "$PWD:/src:ro" -v "$SLURM_DEBS_DIR:/debs:ro" ubuntu:26.04 bash -se <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y --no-install-recommends python3 mariadb-server bsd-mailx munge /debs/26.11.0/slurm-smd*_amd64.deb >/dev/null
+apt-get install -y --no-install-recommends python3 mariadb-server postfix bsd-mailx munge /debs/26.11.0/slurm-smd*_amd64.deb >/dev/null
 rm -f /usr/sbin/policy-rc.d
 trap 'for log in /var/log/slurm/*.log; do if [[ -f $log ]]; then tail -35 "$log"; fi; done' ERR
 cd /src
@@ -102,28 +102,27 @@ if scripts/deploy-slurm-config.sh apply /root/first/slurm-candidate /root/review
 grep -q 'Configuration changed after review' /root/concurrent.log
 grep -qxF '# concurrent operator edit' /etc/slurm/gres.conf
 cp -p /root/reviewed-slurm/gres.conf /etc/slurm/gres.conf
-# Both SSH submissions and Hub jobs use the same Slurm user defaults.
-# Record MailProg invocations locally. Never contact a mail server in this test.
-cat > /usr/bin/mail <<'MAIL'
-#!/bin/sh
-echo "$*" >> /tmp/mail.log
-MAIL
-chmod 755 /usr/bin/mail
-runuser -u student -- /src/scripts/slurm-mail set student@localhost
+# Only local deliveries are possible. Test the user's .forward with a fixture inbox.
+postconf -e 'inet_interfaces=loopback-only' 'inet_protocols=ipv4' \
+    'myhostname=lab.example.invalid' 'myorigin=$myhostname' 'mydestination=$myhostname, localhost' \
+    'default_transport=error' 'relay_transport=error'
+postfix start
+runuser -u student -- sh -c 'umask 077; echo admin-student@localhost > ~/.forward'
+inbox=/var/mail/admin-student
 job=$(su -s /bin/bash - student -c 'sbatch --parsable --hold --mail-type=END --wrap=true')
 attrs=$(scontrol show job -o "$job")
-[[ " $attrs " == *' MailUser=student@localhost '* && " $attrs " == *' MailType=END '* ]]
+[[ " $attrs " == *' MailUser=student '* && " $attrs " == *' MailType=END '* ]]
 silent=$(runuser -u student -- sbatch --parsable --hold --wrap=true)
 attrs=$(scontrol show job -o "$silent")
 [[ $attrs != *'MailType='* || " $attrs " == *' MailType=NONE '* ]]
-test ! -e /tmp/mail.log
+test ! -s "$inbox"
 echo '# local operator change' >> /etc/slurm/slurm.conf
 if printf 'y\n' | scripts/setup-slurm.sh config/lab-server.toml /root/busy; then exit 1; fi
 grep -qxF '# local operator change' /etc/slurm/slurm.conf
 cmp /root/service-actions /root/actions-before-repeat
 scancel -u student
-for _ in {1..20}; do [[ ! -s /tmp/mail.log ]] || break; sleep 0.5; done
-grep -F "Job_id=$job " /tmp/mail.log | grep -F student@localhost
+for _ in {1..20}; do [[ ! -s "$inbox" ]] || break; sleep 0.5; done
+grep -F "Subject: Slurm Job_id=$job " "$inbox"
 sacctmgr -i modify qos where name=normal set Priority=99
 cp -p /etc/slurm/slurm.conf /root/prior.conf
 if printf 'y\nn\n' | scripts/setup-slurm.sh config/lab-server.toml /root/update; then exit 1; fi
@@ -131,6 +130,6 @@ cmp /root/prior.conf /etc/slurm/slurm.conf
 scontrol ping | grep -F 'is UP'
 scontrol show partition -o | grep -F 'State=UP'
 test -s /root/update/slurm-accounting.sql
-[[ $(wc -l < /tmp/mail.log) == 1 ]]
+[[ $(grep -c "^Subject: Slurm Job_id=" "$inbox") == 1 ]]
 sacctmgr -nP show qos where name=normal format=Name,Priority | grep -qxF 'normal|99'
 CONTAINER

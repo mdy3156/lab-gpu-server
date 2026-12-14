@@ -19,7 +19,7 @@
 - `slurm-smd-slurmdbd`
 - `slurm-smd-slurmrestd`
 
-サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。Slurm は `MailProg=/usr/bin/mail` で通知を送ります。既存環境で[利用者ごとの通知設定](usage.md#メール通知を一度だけ設定する)を使うには、`CliFilterPlugins` に既存のプラグインを残して `cli_filter/user_defaults` を追加してください。
+サーバー本体には、Slurm の稼働と通知に必要な `munge`、`mariadb-server`、`postfix`、`bsd-mailx` などの基本パッケージも導入します。Slurm は `MailProg=/usr/bin/mail` で通知を送ります。各自の [`~/.forward` による転送](usage.md#メール通知を一度だけ設定する)には、Linux ユーザー名宛てのメールを Postfix がローカル配送する必要があります。`postconf mydestination local_transport forward_path` で確認できます。`cli_filter/user_defaults` は `~/.slurm/defaults` を使う場合に必要です。
 
 作業の前に、リポジトリのルートで `bash scripts/check-env.sh` を実行し、OS の版、`slurmd -C` の CPU とメモリ構成、NVIDIA ドライバーと GPU 枚数を確認します。既に Slurm を運用している場合は、`scontrol show node` と `scontrol show config` の出力も控えておきます。
 

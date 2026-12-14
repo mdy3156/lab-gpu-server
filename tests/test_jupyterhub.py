@@ -58,6 +58,7 @@ class HubTests(unittest.TestCase):
                                req_homedir="/home/student", req_keepvars="USER,HOME,JUPYTERHUB_API_TOKEN")
         self.assertEqual(spawner.options_form.count("<option "), 3)
         self.assertIn('type="checkbox" name="notify_end" value="yes"', spawner.options_form)
+        self.assertIn("~/.forward", spawner.options_form)
         self.assertEqual(spawner.args, [])
         for count in (1, 2, 3):
             form = {"profile": [f"gpu-{count}"], "_xsrf": ["form-token"]}

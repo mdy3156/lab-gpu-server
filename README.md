@@ -1,6 +1,6 @@
 # 研究室 GPU サーバー運用ガイド
 
-研究室の Ubuntu サーバー 1 台（GPU 3 枚・物理 36 コア）を運用するための構成です。JupyterHub では GPU 1〜3 枚のプロファイルを選びます。SSH では CPU のみのジョブも投入できます。どちらのジョブも同じ Linux ユーザーとして Slurm が管理します。大学 VPN 内の `/status/` から Slurm-web を開けます（旧 `/hub/status/` からも転送されます）。メールの宛先は各自が `slurm-mail set` で登録し、終了通知を受け取るかはジョブごとに選びます。各ユーザーの標準 Python 仮想環境は `~/.venvs/jupyter-default` です。
+研究室の Ubuntu サーバー 1 台（GPU 3 枚・物理 36 コア）を運用するための構成です。JupyterHub では GPU 1〜3 枚のプロファイルを選びます。SSH では CPU のみのジョブも投入できます。どちらのジョブも同じ Linux ユーザーとして Slurm が管理します。大学 VPN 内の `/status/` から Slurm-web を開けます（旧 `/hub/status/` からも転送されます）。終了メールはジョブごとに選択でき、転送先は各自の `~/.forward` で指定します。各ユーザーの標準 Python 仮想環境は `~/.venvs/jupyter-default` です。
 
 ## ドキュメント
 
@@ -72,7 +72,7 @@ sudo apt-get update
 sudo apt-get install --no-remove dbus curl munge mariadb-server postfix bsd-mailx
 ```
 
-メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。利用者は[通知先を登録](docs/usage.md#メール通知を一度だけ設定する)し、必要なジョブだけ `sbatch --mail-type=END` で投入します。JupyterHub では起動時に終了通知を選べます。
+メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。利用者は[転送先を登録](docs/usage.md#メール通知を一度だけ設定する)し、必要なジョブだけ `sbatch --mail-type=END` で投入します。JupyterHub では起動時に終了通知を選べます。
 
 JupyterHub を利用する場合は次も導入します。
 
