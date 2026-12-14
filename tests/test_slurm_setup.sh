@@ -103,18 +103,27 @@ grep -q 'Configuration changed after review' /root/concurrent.log
 grep -qxF '# concurrent operator edit' /etc/slurm/gres.conf
 cp -p /root/reviewed-slurm/gres.conf /etc/slurm/gres.conf
 # Both SSH submissions and Hub jobs use the same Slurm user defaults.
-install -d -o student -g student -m0700 /home/student/.slurm
-sed 's/student@example.invalid/student@localhost/' slurm/user-defaults.example > /home/student/.slurm/defaults
-chown student:student /home/student/.slurm/defaults
-job=$(su -s /bin/bash - student -c 'sbatch --parsable --hold --wrap=true')
+# Record MailProg invocations locally. Never contact a mail server in this test.
+cat > /usr/bin/mail <<'MAIL'
+#!/bin/sh
+echo "$*" >> /tmp/mail.log
+MAIL
+chmod 755 /usr/bin/mail
+runuser -u student -- /src/scripts/slurm-mail set student@localhost
+job=$(su -s /bin/bash - student -c 'sbatch --parsable --hold --mail-type=END --wrap=true')
 attrs=$(scontrol show job -o "$job")
-[[ $attrs == *'MailUser=student@localhost'* && $attrs == *'MailType=END,FAIL'* ]]
+[[ " $attrs " == *' MailUser=student@localhost '* && " $attrs " == *' MailType=END '* ]]
+silent=$(runuser -u student -- sbatch --parsable --hold --wrap=true)
+attrs=$(scontrol show job -o "$silent")
+[[ $attrs != *'MailType='* || " $attrs " == *' MailType=NONE '* ]]
+test ! -e /tmp/mail.log
 echo '# local operator change' >> /etc/slurm/slurm.conf
 if printf 'y\n' | scripts/setup-slurm.sh config/lab-server.toml /root/busy; then exit 1; fi
 grep -qxF '# local operator change' /etc/slurm/slurm.conf
 cmp /root/service-actions /root/actions-before-repeat
 scancel -u student
-sleep 1
+for _ in {1..20}; do [[ ! -s /tmp/mail.log ]] || break; sleep 0.5; done
+grep -F "Job_id=$job " /tmp/mail.log | grep -F student@localhost
 sacctmgr -i modify qos where name=normal set Priority=99
 cp -p /etc/slurm/slurm.conf /root/prior.conf
 if printf 'y\nn\n' | scripts/setup-slurm.sh config/lab-server.toml /root/update; then exit 1; fi
@@ -122,5 +131,6 @@ cmp /root/prior.conf /etc/slurm/slurm.conf
 scontrol ping | grep -F 'is UP'
 scontrol show partition -o | grep -F 'State=UP'
 test -s /root/update/slurm-accounting.sql
+[[ $(wc -l < /tmp/mail.log) == 1 ]]
 sacctmgr -nP show qos where name=normal format=Name,Priority | grep -qxF 'normal|99'
 CONTAINER

@@ -55,32 +55,25 @@ Ubuntu 26.04 の Python 3.14 へ移行する前は、現在のユーザ仮想環
 
 ## メール通知を一度だけ設定する
 
-自分の Linux アカウントで `~/.slurm/defaults` に宛先と通知のタイミングを設定します。すでに同じ項目がある場合はその行を編集し、ほかの設定は残します。[設定例](../slurm/user-defaults.example)
-
-- サーバー内で受け取る場合は、`mail-user` に自分の Linux ユーザー名を指定します。ローカル配送が有効なら、SSH でログインして `mail` で読めます。
-- 大学のメールで受け取る場合は、`your-name@example.edu` を自分のアドレスに置き換えます。サーバーから外部へメールを配送できる必要があります。
+**宛先は一度だけ登録し、終了メールを受け取るかはジョブごとに選びます。** SSH または JupyterLab のターミナルで、`sudo` を使わずに実行します。
 
 ```bash
-mkdir -p ~/.slurm
-chmod 700 ~/.slurm
-(umask 077; touch ~/.slurm/defaults)
-chmod 600 ~/.slurm/defaults
-editor ~/.slurm/defaults
+slurm-mail set   # 表示された入力欄に自分のメールアドレスを入力
+slurm-mail       # 登録した宛先を確認
 ```
 
-```text
-mail-user=your-name@example.edu
-mail-type=END,FAIL
-```
+変更するときはもう一度 `slurm-mail set`、削除するときは `slurm-mail clear` を実行します。`set` と `clear` は [`~/.slurm/defaults`](../slurm/user-defaults.example) の共通の `mail-user` と `mail-type` を更新し、以前の一律通知設定を解除します。ほかの設定はそのまま残ります。変更は次のジョブから有効です。
 
-一度保存しておけば、以後は SSH からの `sbatch`・`salloc`・`srun` で新しく作る割当にも、同じ Linux ユーザーで `sbatch` する JupyterHub にも自動で適用されます。JupyterHub ではセル単位ではなく、セッションのジョブ単位で通知が届きます。開始や再キューの通知も必要な場合は、`mail-type` に `BEGIN` や `REQUEUE` を追加できます。
-
-1 件だけ試す場合は、宛先を自分のアドレスに変更して次のコマンドを実行します。開始と終了の通知を確認できます。
+### ジョブごとに終了メールを選ぶ
 
 ```bash
-sbatch --mail-user=your-name@example.edu --mail-type=BEGIN,END,FAIL \
-  --time=00:01:00 --wrap='sleep 10'
+sbatch train.sh                    # 通知なし
+sbatch --mail-type=END train.sh    # このジョブの終了時だけ通知
 ```
+
+スクリプト内に `#SBATCH --mail-type=END` を書いた場合は、通常の投入でも通知されます。その回だけ止めるには `sbatch --mail-type=NONE train.sh` を使います。キャンセルによる終了でもメールが届くことがあります。
+
+JupyterHub では GPU 枚数を選ぶ画面で「このセッションの終了時にメールを受け取る」にチェックを入れます。初期状態はオフです。通知の単位は Jupyter サーバーのセッションです。セルの実行が終わった時点やブラウザを閉じた時点では届きません。
 
 ## 4. SSH からの Slurm ジョブ実行例
 

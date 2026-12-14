@@ -57,9 +57,12 @@ class HubTests(unittest.TestCase):
         spawner = SlurmSpawner(config=config, req_username="student",
                                req_homedir="/home/student", req_keepvars="USER,HOME,JUPYTERHUB_API_TOKEN")
         self.assertEqual(spawner.options_form.count("<option "), 3)
+        self.assertIn('type="checkbox" name="notify_end" value="yes"', spawner.options_form)
         self.assertEqual(spawner.args, [])
         for count in (1, 2, 3):
             form = {"profile": [f"gpu-{count}"], "_xsrf": ["form-token"]}
+            if count == 2:
+                form["notify_end"] = ["yes"]
             spawner.user_options = spawner.run_options_from_form(form)
             asyncio.run(spawner._run_apply_user_options(spawner.user_options))
             with patch.object(spawner, "run_command", return_value="11") as submit, \
@@ -71,6 +74,8 @@ class HubTests(unittest.TestCase):
             ))
             script = submit.call_args.kwargs["input"]
             self.assertIn("#SBATCH --get-user-env\n", script)
+            self.assertIn("#SBATCH --mail-type=" + ("END" if count == 2 else "NONE") + "\n", script)
+            self.assertNotIn("--mail-user", script)
             self.assertIn("#SBATCH --export=USER,HOME,JUPYTERHUB_API_TOKEN\n", script)
             for line in (f"--cpus-per-task={12 * count}", f"--mem={32 * count}G",
                          f"--gres=gpu:{count}", "--qos=normal", "--chdir=/home/student"):
@@ -79,7 +84,8 @@ class HubTests(unittest.TestCase):
             self.assertIn(f"srun --cpus-per-task={12 * count} --export=ALL "
                           "/opt/lab-server/venv/bin/batchspawner-singleuser", script)
             subprocess.run(["bash", "-n"], input=script, text=True, check=True)
-        for options in ({"profile": "gpu-4"}, {"profile": []}, {"memory": "2G"}):
+        for options in ({"profile": "gpu-4"}, {"profile": []}, {"memory": "2G"},
+                        {"notify_end": "BEGIN"}, {"mail_user": "other@example.org"}):
             with self.assertRaises(HTTPError):
                 asyncio.run(spawner._run_apply_user_options(options))
 

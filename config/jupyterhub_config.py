@@ -94,6 +94,9 @@ choices = "".join(
 c.Spawner.options_form = (
     '<label for="profile">Slurm job profile</label>'
     f'<select class="form-control" id="profile" name="profile" required>{choices}</select>'
+    '<label><input type="checkbox" name="notify_end" value="yes"> '
+    'このセッションの終了時にメールを受け取る</label>'
+    '<p>通知先は事前にターミナルで <code>slurm-mail set</code> を実行して登録してください。</p>'
 )
 
 
@@ -101,13 +104,15 @@ def options_from_form(form):
     values = form.get("profile", [])
     if len(values) != 1:
         raise ValueError("Choose one GPU profile")
-    return {"profile": values[0]}
+    return {"profile": values[0], "notify_end": form.get("notify_end") == ["yes"]}
 
 
 def apply_profile(spawner, options):
     key = options.get("profile", "gpu-1")
-    if options.keys() - {"profile"} or not isinstance(key, str) or key not in profile_sizes:
+    if options.keys() - {"profile", "notify_end"} or not isinstance(key, str) or key not in profile_sizes:
         raise ValueError("Choose an available GPU profile")
+    if not isinstance(options.get("notify_end", False), bool):
+        raise ValueError("Expected a boolean notification preference")
     size = profile_sizes[key]
     spawner.req_gres = f"{gpu_gres}{size}"
     spawner.req_memory = f"{memory_gib_per_gpu * size}G"
@@ -158,6 +163,7 @@ c.SlurmSpawner.batch_script = "\n".join([
     "#!/bin/bash",
     *directives,
     "#SBATCH --qos=normal",
+    "#SBATCH --mail-type={{ 'END' if notify_end else 'NONE' }}",
     "#SBATCH --cpus-per-task={{nprocs}}",
     "#SBATCH --gres={{gres}}",
     "#SBATCH --mem={{memory}}",

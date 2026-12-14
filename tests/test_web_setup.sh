@@ -371,6 +371,8 @@ for _ in 1 2; do
     [[ $("${tls[@]}" -o /dev/null -w '%{redirect_url}' "$base/") == "$base/auth/login" ]]
 done
 systemctl is-active --quiet lab-slurm-users.path
+runuser -u student -- slurm-mail set student@localhost
+grep -qx 'mail-user=student@localhost' /home/student/.slurm/defaults
 sacctmgr -nP show assoc user=existinglogin format=Account,User | grep -qxF 'lab|existinglogin'
 test ! -f "/etc/systemd/system/user-$(id -u student).slice.d/90-lab.conf"
 useradd -m newlogin
