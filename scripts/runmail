@@ -1,0 +1,24 @@
+#!/bin/bash
+# Keep the command's terminal and exit status. Only mail the executable name.
+if (( $# == 0 )) || [[ $1 == --help ]]; then
+    echo '使い方: runmail コマンド [引数 ...]'
+    echo '実行が終わると、成功・失敗を自分の Linux アカウント宛てに通知します。'
+    (( $# )) || exit 2
+    exit 0
+fi
+
+SECONDS=0
+rc=0
+( "$@" ) || rc=$?
+
+name=${1##*/}
+[[ $name =~ ^[a-zA-Z0-9_.+-]{1,80}$ ]] || name=command
+result=OK
+(( rc == 0 )) || result=FAILED
+if ! recipient=$(/usr/bin/id -un) ||
+   ! printf 'Host: %s\nCommand: %s\nExit code: %d\nElapsed: %ds\n' \
+        "$HOSTNAME" "$name" "$rc" "$SECONDS" |
+        /usr/bin/mail -s "[runmail] $name $result (exit $rc)" "$recipient"; then
+    echo 'runmail: メールを送信できませんでした。' >&2
+fi
+exit "$rc"

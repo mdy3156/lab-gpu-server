@@ -62,14 +62,26 @@ grep -q 'PORTAL_USERS による制限' /root/restricted.log
 sed -i '/^MANAGE_WEB=yes$/d' /etc/lab-server/setup.conf
 sed -i 's/^PORTAL_USERS=.*/PORTAL_USERS=/' /etc/lab-server/setup.conf
 printf '%s\n' SMTP_HOST=retired.invalid SMTP_PORT=587 SMTP_WRAPPER=no SMTP_SASL=yes >> /etc/lab-server/setup.conf
-echo 'custom sbm' >/usr/local/bin/sbm
-if setup >/root/conflict.log 2>&1; then exit 1; fi
-grep -Fq '管理外のコマンドを確認してください: /usr/local/bin/sbm' /root/conflict.log
-grep -Fxq 'custom sbm' /usr/local/bin/sbm
-rm /usr/local/bin/sbm
+for cmd in sbm runmail; do
+    echo "custom $cmd" >"/usr/local/bin/$cmd"
+    if setup >/root/conflict.log 2>&1; then exit 1; fi
+    grep -Fq "管理外のコマンドを確認してください: /usr/local/bin/$cmd" /root/conflict.log
+    grep -Fxq "custom $cmd" "/usr/local/bin/$cmd"
+    rm "/usr/local/bin/$cmd"
+done
 setup >/root/standalone.log 2>&1
-test -x /usr/local/bin/sbm
-test "$(readlink /usr/local/bin/sbm)" = /opt/lab-server/scripts/sbm
+for cmd in sbm runmail; do
+    test -x "/usr/local/bin/$cmd"
+    test "$(readlink "/usr/local/bin/$cmd")" = "/opt/lab-server/scripts/$cmd"
+done
+runmail --help | grep -Fq '使い方'
+if runmail; then exit 1; else test "$?" = 2; fi
+# No mail client in this fixture. The real program still runs and sets the status.
+rc=0
+runmail sh -c 'echo test >&2; exit 42' 2>/root/runmail.err || rc=$?
+test "$rc" = 42
+grep -Fxq test /root/runmail.err
+grep -Fq 'メールを送信できませんでした' /root/runmail.err
 grep -q 'SMTP_HOST は無視します' /root/standalone.log
 sed -i '/^SMTP_/d' /etc/lab-server/setup.conf
 test ! -e /run/fixture-hub && test ! -e /opt/lab-server/venv

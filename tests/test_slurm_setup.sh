@@ -123,6 +123,21 @@ cmp /root/service-actions /root/actions-before-repeat
 scancel -u student
 for _ in {1..20}; do [[ ! -s "$inbox" ]] || break; sleep 0.5; done
 grep -F "Subject: Slurm Job_id=$job " "$inbox"
+# runmail must address the invoking UID even if USER is stale. Preserve stdin,
+# output and failure status without copying arguments or output into the mail.
+notify=(runuser -u student -- env USER=no-login /src/scripts/runmail)
+output=$(echo 'private input' | "${notify[@]}" python3 -c 'import sys; print(sys.argv[1], input())' 'two words')
+[[ $output == 'two words private input' ]]
+rc=0
+"${notify[@]}" bash -o pipefail -c '(exit 23) | cat' || rc=$?
+[[ $rc == 23 ]]
+for _ in {1..20}; do
+    [[ $(grep -cF 'Subject: [runmail]' "$inbox") == 2 ]] && break
+    sleep 0.5
+done
+grep -Fx 'Subject: [runmail] python3 OK (exit 0)' "$inbox"
+grep -Fx 'Subject: [runmail] bash FAILED (exit 23)' "$inbox"
+if grep -Eq 'two words|private input|exit 23\) \| cat' "$inbox"; then exit 1; fi
 sacctmgr -i modify qos where name=normal set Priority=99
 cp -p /etc/slurm/slurm.conf /root/prior.conf
 if printf 'y\nn\n' | scripts/setup-slurm.sh config/lab-server.toml /root/update; then exit 1; fi

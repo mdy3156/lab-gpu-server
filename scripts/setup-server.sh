@@ -193,11 +193,14 @@ check_hub_jobs() {
 $active_jobs"
 }
 sync_units=(lab-slurm-users.path lab-slurm-users.service)
-sbm=/usr/local/bin/sbm
-if [[ -e $sbm || -L $sbm ]]; then
-  [[ -L $sbm && $(readlink "$sbm") == "$INSTALL_DIR/scripts/sbm" ]] ||
-    fail "管理外のコマンドを確認してください: $sbm"
-fi
+shared_commands=(sbm runmail)
+for name in "${shared_commands[@]}"; do
+  dest=/usr/local/bin/$name
+  if [[ -e $dest || -L $dest ]]; then
+    [[ -L $dest && $(readlink "$dest") == "$INSTALL_DIR/scripts/$name" ]] ||
+      fail "管理外のコマンドを確認してください: $dest"
+  fi
+done
 sync_installed=0
 for unit in "${sync_units[@]}"; do
   dest=/etc/systemd/system/$unit
@@ -327,9 +330,12 @@ if [[ $MANAGE_HUB == yes ]]; then
 fi
 trap - EXIT HUP INT TERM
 if (( web )); then LAB_SERVER_CONFIG="$config" LAB_SETUP_HUB_HEALTH_URL="$url" bash scripts/setup-web.sh "$backup"; fi
-if [[ ! -L $sbm ]]; then
-  ln -sT "$INSTALL_DIR/scripts/sbm" "$sbm"
-fi
+for name in "${shared_commands[@]}"; do
+  dest=/usr/local/bin/$name
+  if [[ ! -L $dest ]]; then
+    ln -sT "$INSTALL_DIR/scripts/$name" "$dest"
+  fi
+done
 if [[ $MANAGE_SLURM != no ]]; then
   systemctl daemon-reload
   systemctl enable --now "$INSTALL_DIR/systemd/lab-slurm-users.path" "$INSTALL_DIR/systemd/lab-slurm-users.service"

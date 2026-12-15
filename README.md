@@ -73,7 +73,7 @@ sudo apt-get update
 sudo apt-get install --no-remove dbus curl munge mariadb-server postfix bsd-mailx
 ```
 
-メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を変更しません。利用者は[転送先を登録](docs/usage.md#メール通知を一度だけ設定する)し、終了メールが必要なときは `sbm train.sh`、不要なときは `sbatch train.sh` で投入します。JupyterHub では起動時に終了通知を選べます。
+メール配送はサーバー側で管理します。`./setup.sh` は Postfix の設定を維持し、`sbm` と `runmail` を全ユーザー向けに `/usr/local/bin` へ登録します。各自が [転送先を一度登録](docs/usage.md#メール通知を一度だけ設定する)すると、Slurm ジョブの終了は `sbm train.sh`、ターミナルで実行するコマンドの終了は `runmail python train.py` で通知できます。JupyterHub のセッション終了通知は起動時に選べます。
 
 JupyterHub を利用する場合は次も導入します。
 

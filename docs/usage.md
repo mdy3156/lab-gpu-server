@@ -56,7 +56,7 @@ Ubuntu 26.04 の Python 3.14 へ移行する前は、現在のユーザ仮想環
 
 ## メール通知を一度だけ設定する
 
-**終了メールを受け取るかはジョブごとに選びます。** Slurm は既定でジョブを投入した Linux ユーザー宛てに通知します。大学のメールで受け取るには、SSH または JupyterLab のターミナルで自分の転送先を一度だけ設定します。`sudo` は不要です。
+**終了メールを受け取るかは実行ごとに選びます。** `runmail` は実行した Linux ユーザー宛てに、Slurm は既定でジョブを投入した Linux ユーザー宛てに通知します。大学のメールで受け取るには、SSH または JupyterLab のターミナルで自分の転送先を一度だけ設定します。`sudo` は不要です。
 
 **注意**　[Postfix の転送設定](https://www.postfix.org/local.8.html)は、Slurm 以外の自分宛てのローカルメールにも適用されます。Slurm の通知だけを転送する場合は `~/.forward` を作らず、`~/.slurm/defaults` に `mail-user=your-name@example.edu` だけを設定してください。
 
@@ -72,6 +72,24 @@ your-name@example.edu
 ```
 
 以前の設定から移行する場合は、`~/.slurm/defaults` にある `mail-user`（宛先の上書き）と `mail-type`（全ジョブへの通知指定）を確認し、不要な行だけを削除してください。
+
+### ターミナルで実行したコマンドの終了を通知する
+
+SSH や JupyterLab のターミナルで、通知が必要なコマンドの先頭に `runmail` を付けます。JupyterLab で直接起動したプログラムは、そのセッションで確保した CPU・メモリ・GPU を使います。
+
+```bash
+runmail sleep 10             # 10 秒後に通知を試す
+runmail python train.py
+runmail uv run train.py --epochs 10
+runmail bash experiment.sh
+runmail bash -o pipefail -c 'python train.py 2>&1 | tee train.log'
+```
+
+成功・失敗のどちらでも終了時に 1 通送ります。メールにはホスト名、実行コマンドの名前、終了コード、経過秒数が入ります。引数や出力は送りません。元のコマンドの標準入出力と終了コードは維持します。メールを送信できない場合は端末に警告が出ます。送信後の配送状況は `mailq` で確認できます。
+
+- パイプや `&&` でつないだ処理全体を待つには、最後の例のようにシェルでまとめます。`pipefail` を付けると途中の失敗も終了コードに反映されます。
+- `runmail` が待つのは直接起動したコマンドの終了までです。`runmail sbatch train.sh` は投入時点で通知します。Slurm ジョブが終わったときの通知には `sbm` を使います。
+- セッションの強制終了などで `runmail` 自体が停止すると、メールが届かないことがあります。`~/.slurm/defaults` の宛先設定は `runmail` には適用されません。
 
 ### ジョブごとに終了メールを選ぶ
 
