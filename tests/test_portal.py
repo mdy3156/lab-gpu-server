@@ -215,5 +215,21 @@ def test_home_blocks_and_quota(tmp_path, monkeypatch):
     assert storage.user_quota(1, 1)[0] == dict(used=1234, hard=4194304, soft=2097152, scope="quota")
 
 
+def test_personal_data_quota():
+    with patch.object(storage.os, "open", return_value=123) as opened, \
+         patch.object(storage.os, "fstat", return_value=SimpleNamespace(st_dev=3)), \
+         patch.object(storage.os, "stat", return_value=SimpleNamespace(st_dev=1)), \
+         patch.object(storage.os, "close") as close, \
+         patch.object(storage, "user_quota", return_value=({"used": 123, "hard": 2**40}, None)) as query:
+        assert storage.data_quota(1001, 3) is None
+        query.assert_not_called()
+        assert storage.data_quota(1001, 2) == {"used": 123, "hard": 2**40}
+        query.assert_called_once_with(123, 1001)
+        assert opened.call_args.args[0] == "/data1"
+        assert close.call_count == 2
+        opened.side_effect = FileNotFoundError
+        assert storage.data_quota(1001, 2) is None
+
+
 if __name__ == "__main__":
     unittest.main()

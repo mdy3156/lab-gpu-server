@@ -8,6 +8,7 @@ const percent = computed(() => {
   return props.total ? 100 * props.value / props.total : null
 })
 function size(mib: number) {
+  if (mib >= 1024 ** 2) return (mib / 1024 ** 2).toFixed(1) + ' TiB'
   return mib < 1024 ? mib.toFixed(1) + ' MiB' : (mib / 1024).toFixed(1) + ' GiB'
 }
 </script>

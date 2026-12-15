@@ -1,4 +1,4 @@
-"""Read the caller's home filesystem quota or count owned blocks under HOME."""
+"""Read the caller's quotas, with an owned-block fallback for HOME."""
 import ctypes
 import errno
 import json
@@ -49,6 +49,21 @@ def owned_bytes(uid, device):
     return total
 
 
+def data_quota(uid, home_device):
+    # Never follow the user's ~/data link or scan the shared disk.
+    try:
+        fd = os.open("/data1", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_PATH)
+        try:
+            device = os.fstat(fd).st_dev
+            if device not in (home_device, os.stat("/").st_dev):
+                return user_quota(fd, uid)[0]
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return None
+
+
 def usage():
     uid = os.getuid()
     home = pwd.getpwuid(uid).pw_dir
@@ -61,9 +76,9 @@ def usage():
         if info.st_uid != uid:
             raise ValueError("Unexpected home owner")
         quota, status = user_quota(fd, uid)
-        if quota:
-            return quota
-        return dict(used=owned_bytes(uid, info.st_dev), scope="home", limit=status)
+        if quota is None:
+            quota = dict(used=owned_bytes(uid, info.st_dev), scope="home", limit=status)
+        return dict(quota, data=data_quota(uid, info.st_dev))
     finally:
         os.close(fd)
 

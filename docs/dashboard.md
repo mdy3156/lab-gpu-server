@@ -5,7 +5,7 @@
 大学 VPN 内で `https://サーバー名/status/` を開くと、JupyterHub と同じホストの HTTPS 443 でダッシュボードを直接表示します。旧 URL の `/hub/status/` にアクセスした場合は、同一ホストの `/status/` へ転送されます。認証には Linux アカウント（PAM、`root` 不可）を使い、普段の Linux パスワードでログインします。
 
 - **ダッシュボード** Slurm で空いている GPU・CPU・メモリと実際の使用状況を約 1 分ごとに更新します。各 GPU の使用率と VRAM は同じ枠に表示します。旧 `/status/hardware/` はダッシュボードへ転送します。
-- **ストレージ** 管理者も本人の使用量と個人上限だけを確認できます。ホームのファイルシステムでユーザークォータを読み取り、約 5 分間キャッシュします。クォータを取得できない場合は、本人の権限でホーム内の同一ファイルシステムにある本人所有分を集計します。上限が未設定または不明ならその旨を表示します。セットアップでクォータは設定しません。
+- **ストレージ** 管理者も本人の使用量と個人上限だけを確認できます。`/home` と `/data1` のユーザークォータを本人権限で読み取り、約 5 分間キャッシュします。クォータを取得できない場合は、本人の権限でホーム内の同一ファイルシステムにある本人所有分を集計します。上限が未設定または不明ならその旨を表示します。`/data1` は走査せず、クォータが読めない場合は「取得不可」と表示します。上限と `~/data` のリンクは [個人ストレージの設定](storage.md) で有効にします。
 - **ジョブの閲覧** ログインした全員が全ユーザーの Jobs、Past Jobs（標準では過去 7 日間）、詳細を確認できます。ジョブ名には秘密情報を含めないでください。
 - **ジョブの操作** Jobs の「停止」で対象を確認し、自分の Linux パスワードを入力して取り消します。一般ユーザーは自分のジョブ、`sudo` グループの管理者は全員のジョブを操作できます。まとめて表示された配列ジョブはタスク番号を指定します。詳細画面からは待機中のジョブの改名もできます（Hub ジョブ名は保護）。
 
@@ -79,7 +79,7 @@ sudo bash scripts/build-slurm-web-ui.sh
 
 ## Podman 旧版（`17d2dca`）からの移行
 
-旧版で維持すべき `/etc/lab-server/web.sha256`、`/etc/lab-server/portal`、`/etc/lab-server/slurm-web-keys`、`/etc/slurm-web` は、パーミッションごと退避してください。deb パッケージの導入時に旧設定をむやみに上書きしないよう注意してください。旧 UI（pam-v1）から更新するときも、`./setup.sh` の前に `sudo bash scripts/build-slurm-web-ui.sh` を実行します。ビルダーは `/usr/local/share/lab-server/slurm-web-8.0.0-pam-v2/index.html` がすでにあれば再利用します。
+旧版で維持すべき `/etc/lab-server/web.sha256`、`/etc/lab-server/portal`、`/etc/lab-server/slurm-web-keys`、`/etc/slurm-web` は、パーミッションごと退避してください。deb パッケージの導入時に旧設定をむやみに上書きしないよう注意してください。旧 UI（pam-v1、pam-v2）から更新するときも、`./setup.sh` の前に `sudo bash scripts/build-slurm-web-ui.sh` を実行します。ビルダーは `/usr/local/share/lab-server/slurm-web-8.0.0-pam-v3/index.html` がすでにあれば再利用します。
 
 Podman 版からネイティブ deb 版へ移行する場合は、次の順序を守ってください。
 

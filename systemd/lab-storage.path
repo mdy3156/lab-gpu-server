@@ -1,0 +1,11 @@
+[Unit]
+Description=Provision storage when local accounts or home directories change
+RequiresMountsFor=/home /data1
+
+[Path]
+PathChanged=/etc/passwd
+PathChanged=/home
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

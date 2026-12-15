@@ -4,6 +4,7 @@
 
 ## ドキュメント
 
+- [docs/storage.md](docs/storage.md)（ホーム 80 GiB・`~/data` 1 TiB の設定と新規ユーザーの自動登録）
 - [docs/usage.md](docs/usage.md)（学生向け利用手順）
 - [docs/slurm-single-node.md](docs/slurm-single-node.md)（管理者向け Slurm 単体構築・導入手順）
 - [docs/dashboard.md](docs/dashboard.md)（Slurm-web の導入・更新・切り戻し・24.04 からの移行注意）

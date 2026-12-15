@@ -6,7 +6,7 @@ key=/run/credentials/lab-slurm-web-gateway.service/jwt.key
 
 [ui]
 host=https://__LAB_SERVER_NAME__/status
-path=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v2
+path=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v3
 
 [agents]
 url=http://127.0.0.1:5012

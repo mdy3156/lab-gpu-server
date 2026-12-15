@@ -2,7 +2,7 @@
 # Build upstream v8's Vue router and assets for the dashboard HTTPS subpath.
 set -euo pipefail
 umask 022
-dest=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v2
+dest=/usr/local/share/lab-server/slurm-web-8.0.0-pam-v3
 [[ ! -s $dest/index.html ]] || exit 0
 command -v npm >/dev/null && command -v patch >/dev/null &&
     node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19) ? 0 : 1)' ||

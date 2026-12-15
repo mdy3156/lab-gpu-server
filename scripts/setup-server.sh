@@ -224,7 +224,7 @@ sync_to_install_dir() {
   # snapshots the unit and installs a standalone file under /etc/systemd.
   local unit
   for unit in systemd/lab-*; do
-    [[ $unit != systemd/lab-slurm-users.* ]] || continue
+    [[ $unit != systemd/lab-slurm-users.* && $unit != systemd/lab-storage.* ]] || continue
     if [[ -L /etc/systemd/system/${unit##*/} ]]; then exclude_config+=("--exclude=$unit"); fi
   done
   if [[ -e "${INSTALL_DIR}/config/lab-server.toml" ]]; then

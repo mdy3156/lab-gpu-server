@@ -24,7 +24,7 @@ interface Storage {
 const { cluster } = defineProps<{ cluster: string }>()
 const { data: stats } = useClusterDataPoller<ClusterStats>(cluster, 'stats', 10000)
 const hw = ref<Hardware>()
-const disk = ref<Storage>()
+const disk = ref<Storage & { data?: Storage | null }>()
 const hwError = ref(false)
 const diskError = ref(false)
 const controller = new AbortController()
@@ -134,10 +134,13 @@ function size(bytes: number) {
           <h3><CircleStackIcon />自分のストレージ</h3>
           <p v-if="diskError" class="mt-4 text-sm">使用量を取得できません</p>
           <template v-else-if="disk">
-            <UsageMeter v-if="disk.hard" label="使用量" :value="disk.used / 2**20" :total="disk.hard / 2**20" />
+            <UsageMeter v-if="disk.hard" label="ホーム (~)" :value="disk.used / 2**20" :total="disk.hard / 2**20" />
             <p v-else class="mt-4 text-sm">
-              <b>{{ size(disk.used) }}</b> · {{ disk.limit === 'unknown' ? '上限不明' : '上限未設定' }}
+              ホーム (~) <b>{{ size(disk.used) }}</b> · {{ disk.limit === 'unknown' ? '上限不明' : '上限未設定' }}
             </p>
+            <UsageMeter v-if="disk.data?.hard" label="データ (~/data)" :value="disk.data.used / 2**20" :total="disk.data.hard / 2**20" />
+            <p v-else-if="disk.data" class="mt-4 text-sm">データ (~/data) <b>{{ size(disk.data.used) }}</b> · 上限未設定</p>
+            <p v-else class="mt-4 text-sm">データ (/data1) · 取得不可</p>
             <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
               {{ disk.scope === 'home' ? 'ホーム内の本人所有分' : 'ユーザークォータ' }} · 約5分ごとに更新
               <span v-if="disk.soft"> · ソフト上限 {{ size(disk.soft) }}</span>
