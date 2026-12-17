@@ -75,7 +75,7 @@ def render(config, topology, gpu_xml):
 
     minors, gpu_type = gpu_devices(config, gpu_xml)
     values = dict(node=node, partition=partition, boards=boards, sockets=sockets,
-                  gpu_weight=config["cpus_per_gpu"],
+                  cpus_per_gpu=config["cpus_per_gpu"], memory_mib_per_gpu=1024 * config["memory_gib_per_gpu"],
                   memory_weight=f"{config['cpus_per_gpu'] / config['memory_gib_per_gpu']:.8f}",
                   gpu_gres=f"gpu:{gpu_type}:3" if gpu_type else "gpu:3",
                   cores_per_socket=cores_per_socket, threads=threads, cores=cores, memory=memory,

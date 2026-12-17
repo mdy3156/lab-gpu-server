@@ -91,6 +91,17 @@ sacctmgr -nP show assoc user=admin-student format=Cluster,Account,User,DefaultQO
 test -z "$(sacctmgr -nP show assoc user=no-login format=User)"
 LAB_SERVER_CONFIG=/src/config/lab-server.toml python3 -IB scripts/sync-slurm-users.py >/root/sync-repeat
 test ! -s /root/sync-repeat
+scontrol show config | grep -E '^PreemptMode += OFF$'
+sacctmgr -nP show qos format=Name,Priority,Flags,Preempt,PreemptMode,MaxTRESPU >/root/qos
+grep -Fx 'normal|100|||cluster|' /root/qos
+grep -Fx 'background|0|||cluster|gres/gpu=1' /root/qos
+# Migrate the old policy, preserving unrelated limits.
+sacctmgr -i modify qos where name=background set Priority=0 Flags+=NoReserve PreemptMode=REQUEUE MaxTRESPU=gres/gpu=-1,cpu=24
+sacctmgr -i modify qos where name=normal set Preempt+=background
+install -d -m0700 /root/migrate
+printf 'y\n' | scripts/setup-slurm.sh config/lab-server.toml /root/migrate
+sacctmgr -nP show qos where name=background format=Flags,PreemptMode,MaxTRESPU | grep -Fx '|cluster|cpu=24,gres/gpu=1'
+sacctmgr -nP show qos where name=normal format=Name,Preempt | grep -Fx 'normal|'
 cp /root/service-actions /root/actions-before-repeat
 printf '' | scripts/setup-slurm.sh config/lab-server.toml /root/again
 cmp /root/service-actions /root/actions-before-repeat
@@ -112,6 +123,15 @@ inbox=/var/mail/admin-student
 job=$(su -s /bin/bash - student -c '/src/scripts/sbm --parsable --hold --wrap="echo two words"')
 attrs=$(scontrol show job -o "$job")
 [[ " $attrs " == *' MailUser=student '* && " $attrs " == *' MailType=END '* ]]
+# Held jobs get their CPU allocation only at scheduling time.
+scontrol show partition -o | grep -F 'JobDefaults=DefCpuPerGPU=12,DefMemPerGPU=32768'
+for n in 1 2 3; do
+    gpu_job=$(runuser -u student -- sbatch --parsable --hold -G"$n" --wrap=true)
+    attrs=$(scontrol show job -o "$gpu_job")
+    [[ $attrs == *",mem=$((32*n))G,"* && $attrs == *",gres/gpu=$n "* ]]
+done
+cpu_job=$(runuser -u student -- sbatch --parsable --hold -c2 --wrap=true)
+scontrol show job -o "$cpu_job" | grep -F 'ReqTRES=cpu=2,mem=2G,'
 silent=$(runuser -u student -- sbatch --parsable --hold --wrap=true)
 attrs=$(scontrol show job -o "$silent")
 [[ $attrs != *'MailType='* || " $attrs " == *' MailType=NONE '* ]]

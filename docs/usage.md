@@ -44,15 +44,14 @@ Ubuntu 26.04 の Python 3.14 へ移行する前は、現在のユーザ仮想環
 > **GPU が idle（使用率 0%）でも、Jupyter サーバーが起動している間は GPU・CPU・メモリが割当済みになります。**
 > ブラウザのタブを閉じただけでは資源は解放されません。利用終了時は必ず JupyterHub の **File → Hub Control Panel → Stop My Server** からサーバーを停止してください。
 
-## 3. QoS・プリエンプション・通知
+## 3. QoS・通知
 
 | QoS | 主な用途 | 挙動 |
 | :--- | :--- | :--- |
-| `normal` | JupyterHub、対話作業、短時間ジョブ | 高優先。資源が必要になると `background` ジョブをプリエンプト（中断）することがあります。 |
-| `background` | 長時間の学習・バッチ処理 | 低優先。`normal`（JupyterHub を含む）のジョブによりプリエンプトされることがあります。 |
+| `normal` | JupyterHub、通常の実験 | 既定。待機中の優先度が高く、実行中の `background` は中断しません。 |
+| `background` | 自動実験・バッチ処理 | 低優先。ユーザーごとに同時に使える GPU は合計 1 枚です。次の GPU ジョブは待機します。 |
 
-- **`--requeue` の挙動**: `--requeue` を付けたジョブは、プリエンプト後にキューへ戻され、資源が空き次第**バッチスクリプトの先頭から再実行**されます。
-- **チェックポイント**: 計算途中の状態は自動保存されません。再実行時に途中から再開できるよう、**チェックポイントの保存・復元は利用者本人が実装してください**。
+障害などで再実行するときに備え、途中から再開したい実験ではプログラム側でチェックポイントを保存してください。
 
 ## メール通知を一度だけ設定する
 
@@ -128,6 +127,25 @@ mkdir -p logs
 sbatch cpu_short.sh
 ```
 
+### GPU の枚数でジョブを提出する
+
+`-G1` は `--gpus=1` の略です。研究室の GPU 設定を適用すると、CPU とメモリの既定値は JupyterHub と同じになります。
+
+| 指定 | GPU | CPU | メインメモリ |
+|---|---:|---:|---:|
+| `-G1` | 1 枚 | 12 コア | 32 GiB |
+| `-G2` | 2 枚 | 24 コア | 64 GiB |
+| `-G3` | 3 枚 | 36 コア | 96 GiB |
+
+```bash
+sbatch -G1 --wrap="uv run example.py"
+sbm -G2 --wrap="uv run example.py"  # 終了メールあり
+```
+
+必要に応じて `--cpus-per-task` や `--mem` で変更できます。複数の GPU を使うにはプログラム側も対応している必要があります。
+
+`-G` だけで提出すると、`SLURM_CPUS_PER_TASK` は未設定の場合があります。apple でジョブに割り当てられた CPU 数は `SLURM_CPUS_ON_NODE` で確認できます。
+
 ### GPU/CPU/メモリ指定の `background` バッチ例
 
 `train_bg.sh`:
@@ -136,17 +154,13 @@ sbatch cpu_short.sh
 #!/bin/bash
 #SBATCH --job-name=train-bg
 #SBATCH --qos=background
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=12
-#SBATCH --mem=32G
+#SBATCH -G1
 #SBATCH --time=24:00:00
-#SBATCH --requeue
 #SBATCH --open-mode=append
 #SBATCH --output=logs/%x-%j.out
 
 source ~/.venvs/jupyter-default/bin/activate
-# 再投入時に先頭から実行されるため、チェックポイントがあれば再開する構成にする
-python train.py  # train.py 側でチェックポイントを読み書きする
+python train.py
 ```
 
 ```bash

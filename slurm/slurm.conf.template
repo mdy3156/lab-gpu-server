@@ -28,10 +28,10 @@ PriorityFlags=MAX_TRES
 PriorityWeightFairshare=1000
 PriorityWeightAge=100
 PriorityWeightQOS=10000
-PreemptType=preempt/qos
-PreemptMode=REQUEUE
+PreemptType=preempt/none
+PreemptMode=OFF
 JobRequeue=1
 
 # Schedule physical cores. RealMemory excludes the OS and login budget.
 NodeName=${node} CPUs=${cores} Boards=${boards} SocketsPerBoard=${sockets} CoresPerSocket=${cores_per_socket} ThreadsPerCore=${threads} ${core_spec}RealMemory=${memory} Gres=${gpu_gres} State=UNKNOWN
-PartitionName=${partition} Nodes=${node} Default=YES MaxTime=INFINITE TRESBillingWeights=CPU=1,Mem=${memory_weight}G,GRES/gpu=${gpu_weight} AllowQos=normal,background State=UP
+PartitionName=${partition} Nodes=${node} Default=YES MaxTime=INFINITE DefCpuPerGPU=${cpus_per_gpu} DefMemPerGPU=${memory_mib_per_gpu} TRESBillingWeights=CPU=1,Mem=${memory_weight}G,GRES/gpu=${cpus_per_gpu} AllowQos=normal,background State=UP

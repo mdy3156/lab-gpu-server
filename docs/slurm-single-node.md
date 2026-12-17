@@ -34,7 +34,7 @@ sudo apt-get install --no-remove --no-install-recommends \
   debhelper dh-exec hdf5-helpers libcurl4-openssl-dev libdbus-1-dev \
   libfreeipmi-dev libgtk2.0-dev libhdf5-dev libhttp-parser-dev \
   libhwloc-dev libipmimonitoring-dev libjson-c-dev libjwt-dev \
-  liblua5.3-dev liblz4-dev libmariadb-dev libmunge-dev libncurses-dev \
+  liblua5.3-dev liblz4-dev libmariadb-dev libmunge-dev libncurses-dev libnvidia-ml-dev \
   libpam0g-dev libperl-dev libpmix-dev librdkafka-dev libyaml-dev \
   man2html-base po-debconf python3 bzip2 librrd-dev libsystemd-dev
 ```
@@ -74,7 +74,7 @@ sudo apt-get install --no-remove munge mariadb-server postfix bsd-mailx ./*.deb
 3. 設定候補を生成し、既存の `slurm.conf` やローカル `slurmdbd.conf` がある場合は `ClusterName`、`StateSaveLocation`、`SlurmdSpoolDir`、および既存の DB 接続設定を保持する。
 4. `scripts/deploy-slurm-config.sh diff` で設定差分を表示し、稼働中クラスタではキューが空であることを確認したうえで適用可否を尋ねる。
 5. `munge` と `mariadb` を起動し、既存 DB がある場合はダンプを取得する。新規時は `slurm/accounting.sql` で DB を初期化する。
-6. `slurmdbd` を起動し、クラスタ、`background` QoS、アカウント、`slurm/lab-policy.sacctmgr` による QoS ポリシー（`normal` と `background`）の設定コマンドを表示して確認後に適用する。
+6. `slurmdbd` を起動し、クラスタ、`background` QoS、アカウント、`slurm/lab-policy.sacctmgr` による QoS ポリシー（`normal` と `background`）の設定コマンドを表示して確認後に適用する。新規 DB では、クラスタと QoS の作成後に `slurmctld` を先に起動し、`gres/gpu` が登録されてから上限を設定する。
 7. `slurmctld` と `slurmd` を有効化・起動し、ノード状態が `IDLE`、`ALLOCATED`、`MIXED` のいずれかかつ `gres/gpu=3` で応答することを確認する。
 
 既存の `/etc/slurm` で `Include` を使っている場合や、外部 SlurmDBD、複数パーティション、異なる `SlurmUser` を使用している場合は自動適用を中止します。その場合はバックアップ先に生成された候補ディレクトリを確認し、手動で統合してください。
@@ -125,26 +125,35 @@ sacctmgr -nP show assoc format=Cluster,Account,User
 
 ## 5. 資源配分・FairShare・稼働確認
 
+- GPU ジョブの既定値は JupyterHub と共通です。パーティションの `DefCpuPerGPU` と `DefMemPerGPU`（MiB）を `cpus_per_gpu` と `memory_gib_per_gpu` から生成します。クラスタ全体の `DefMemPerCPU=1024` は CPU のみのジョブ用に維持します。
+- 既存環境への反映はキューが空の保守時間に `/etc/lab-server/setup.conf` で `MANAGE_SLURM=yes` を指定して `./setup.sh` を実行します。`scontrol show partition -o` の `JobDefaults` を確認します。待機中の `ReqTRES` では CPU 数が 1 の場合があります。実際の割り当ては開始後に `sacct -X -j ジョブID -o JobID,State,AllocTRES%80` で確認します。
 - `reserved_cores=0` は OS 専用コアを 0 とする設定であり、36 コアすべてがジョブへ割り当てられる。OS・SSH・管理サービス用の RAM 予約値は `reserved_memory_mib=8192`。残りで最大プロファイル（既定 96 GiB）を収容できなければ生成を中止する。予約を増やすときは `cpus_per_gpu`・`memory_gib_per_gpu` を併せて見直す。
 - `PriorityFlags=MAX_TRES` と重み（CPU=1、メモリ 0.375/GiB、GPU=12）により、ジョブ内で最大の重み付き資源使用時間が FairShare に反映される。
 - 起動後は `sinfo`、`squeue`、`sacct`（ジョブ履歴）、`sstat`（実行中ステップ統計）、`sshare`（FairShare）を確認し、`sshd` 経由ログインで未割当 GPU が隔離されていることも確認する。
 
-## 6. プリエンプション受入試験
+## 6. background の GPU 上限と割り込み無効化の確認
 
-本試験はメンテナンス状態のノードのみで行い、通常の研究ジョブは `scancel` しない。短時間のテスト用 `background` ジョブ（3 GPU）を投入し、`RUNNING` 状態になったことを確認してから `normal` ジョブ（1 GPU）を投入する。
+`normal` の優先度は 100、`background` は 0 です。`PreemptType=preempt/none` により、後から提出したジョブのために実行中のジョブを中断しません。`background` の `MaxTRESPU=gres/gpu=1` はユーザーごとの合計です。別のユーザーや同じ人の `normal` はこの上限に含まれません。ジョブ数や投入数の上限は追加しません。
+
+既存環境では `/etc/lab-server/setup.conf` の `MANAGE_SLURM=yes` を確認し、キューが空の保守時間に `./setup.sh` で設定と会計 DB の両方の差分を承認します。旧 `normal` の割り込み対象から `background` を外し、`background` の `PreemptMode` をクラスタ設定に戻して `NoReserve` を解除します。
 
 ```bash
-BG_JOB_ID=$(sbatch --parsable --qos=background --requeue --gres=gpu:3 -c1 --mem=256M -t 5 --wrap='sleep 120')
-squeue -j "$BG_JOB_ID"    # RUNNING を確認してから次へ
-NORMAL_JOB_ID=$(sbatch --parsable --qos=normal --gres=gpu:1 -c1 --mem=256M -t 2 --wrap='sleep 20')
-squeue -j "$BG_JOB_ID,$NORMAL_JOB_ID"
-scontrol show job "$BG_JOB_ID"
-sacct --duplicates -j "$BG_JOB_ID,$NORMAL_JOB_ID" -o JobID,User,QOS,State,Start,End
+scontrol show config | grep -E 'Preempt(Type|Mode)'
+sacctmgr show qos format=Name,Priority,Preempt,PreemptMode,Flags,MaxTRESPU%40
 ```
 
-- 監視: `sacct --duplicates` と `scontrol show job "$BG_JOB_ID"` の `Restarts` を確認する。
-- 期待値: `REQUEUE` により `background` ジョブは同一ジョブ ID のまま再キューされて `Restarts` が増加し、`normal` ジョブ完了後にバッチスクリプトの先頭から再実行される。途中からの再開にはプログラムによるチェックポイント保存・復元が必要。
-- 片付け: テスト投入したジョブのみ終了・整理し、メンテナンス状態を解除する。
+3 枚とも空いているときに、同じ一般ユーザーで試験します。1 件目が RUNNING になってから残りを投入します。
+
+```bash
+A=$(sbatch --parsable --qos=background -G1 -t 3 --wrap='sleep 90')
+squeue -j "$A"
+B=$(sbatch --parsable --qos=background -G1 -t 2 --wrap='sleep 10')
+C=$(sbatch --parsable --qos=normal -G3 -t 2 --wrap='sleep 10')
+squeue -j "$A,$B,$C"
+scontrol show job "$A"
+```
+
+B は空き GPU があっても待機します。C は GPU を 3 枚使うため A の終了まで待ち、A は `Restarts=0` のまま完了します。終了後に `sacct -X -j "$A,$B,$C" -o JobID,QOS,State,Start,End` で確認します。
 
 ## 7. 切り戻しの方針
 
@@ -155,7 +164,7 @@ sacct --duplicates -j "$BG_JOB_ID,$NORMAL_JOB_ID" -o JobID,User,QOS,State,Start,
 ## 参考資料
 
 - Slurm Accounting: https://slurm.schedmd.com/accounting.html
-- Slurm Preemption: https://slurm.schedmd.com/preempt.html
+- Slurm QoS https://slurm.schedmd.com/qos.html
 - Multifactor Priority Plugin: https://slurm.schedmd.com/priority_multifactor.html
 - sacctmgr: https://slurm.schedmd.com/sacctmgr.html
 - slurm.conf: https://slurm.schedmd.com/slurm.conf.html

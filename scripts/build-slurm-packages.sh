@@ -20,6 +20,12 @@ cd "slurm-$version"
 # dpkg-checkbuilddeps reports missing packages without modifying the builder.
 dpkg-checkbuilddeps
 DEB_BUILD_OPTIONS="parallel=${LAB_SLURM_BUILD_JOBS:-4} noautodbgsym" dpkg-buildpackage -b -us -uc
+# Slurm silently omits the NVML plugin when the builder lacks its headers or library.
+if ! dpkg-deb --fsys-tarfile ../slurm-smd_*_amd64.deb |
+    tar -tf - ./usr/lib/x86_64-linux-gnu/slurm/gpu_nvml.so >/dev/null; then
+    echo "Missing gpu_nvml.so. Install libnvidia-ml-dev on the Ubuntu 26.04 builder and rebuild." >&2
+    exit 1
+fi
 mkdir "$out/$version"
 for package in slurm-smd{,-client,-slurmd,-slurmctld,-slurmdbd,-slurmrestd}; do
     install -m 0644 ../"${package}_"*_amd64.deb "$out/$version/"

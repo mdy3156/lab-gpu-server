@@ -47,14 +47,17 @@ class SlurmConfigTest(unittest.TestCase):
     def test_physical_capacity_and_device_order(self):
         files = generator.render(PROFILE, TOPOLOGY, GPUS)
         self.assertIn("CliFilterPlugins=cli_filter/user_defaults", files["slurm.conf"].splitlines())
+        self.assertIn("DefMemPerCPU=1024", files["slurm.conf"].splitlines())
+        self.assertIn("DefCpuPerGPU=12 DefMemPerGPU=32768", files["slurm.conf"])
         self.assertIn("CPUs=36 Boards=1", files["slurm.conf"])
         self.assertIn("RealMemory=101808 Gres=gpu:3", files["slurm.conf"])
         self.assertIn("TRESBillingWeights=CPU=1,Mem=0.37500000G,GRES/gpu=12", files["slurm.conf"])
         self.assertEqual(files["gres.conf"].splitlines(), [
             f"NodeName=node Name=gpu File=/dev/nvidia{i}" for i in (0, 1, 3)
         ])
-        adjusted = dict(PROFILE, cpus_per_gpu=11, reserved_cores=3, gres_type="a100")
+        adjusted = dict(PROFILE, cpus_per_gpu=11, memory_gib_per_gpu=24, reserved_cores=3, gres_type="a100")
         files = generator.render(adjusted, TOPOLOGY, GPUS)
+        self.assertIn("DefCpuPerGPU=11 DefMemPerGPU=24576", files["slurm.conf"])
         self.assertIn("CoreSpecCount=3", files["slurm.conf"])
         self.assertIn("Gres=gpu:a100:3", files["slurm.conf"])
         self.assertIn("Type=a100 File=", files["gres.conf"])

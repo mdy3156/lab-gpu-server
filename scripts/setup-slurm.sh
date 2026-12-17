@@ -282,7 +282,16 @@ if awk -v cluster="$cluster" 'NF && $0!=cluster {found=1} END{exit !found}' "$ba
     die "会計 DB を他クラスタと共有しています。グローバル QoS の変更は DB 管理者と確認してください。"
 fi
 sacctmgr -nP show assoc format=Cluster,Account,User,QOS,DefaultQOS > "$backup/slurm-assoc"
-sacctmgr -nP show qos format=Name,Priority,Flags,Preempt,PreemptMode > "$backup/slurm-qos"
+read_qos() {
+    sacctmgr -nP show qos format=Name,Priority,Flags,Preempt,PreemptMode,MaxTRESPU
+}
+qos_current() {
+    awk -F'|' '$1=="normal" && $2==100 && $4 !~ /(^|,)background(,|$)/ {n=1}
+               $1=="background" && $2==0 && tolower($3) !~ /noreserve/ &&
+               tolower($5)=="cluster" && $6 ~ /(^|,)gres\/gpu=1(,|$)/ {b=1}
+               END {exit !(n && b)}' "$1"
+}
+read_qos > "$backup/slurm-qos"
 # Capture the intended changes before mutating the database. Existing user defaults stay intact.
 commands=$backup/slurm-changes.sacctmgr
 touch "$commands"
@@ -291,9 +300,7 @@ if ! grep -q '^background|' "$backup/slurm-qos"; then echo "add qos background" 
 if ! awk -F'|' -v c="$cluster" -v a="$account" '$1==c && $2==a && $3=="" {found=1} END {exit !found}' "$backup/slurm-assoc"; then
     echo "add account $account Cluster=$cluster Organization=lab Description=lab" >> "$commands"
 fi
-if ! awk -F'|' '$1=="normal" && $2==100 && $4 ~ /(^|,)background(,|$)/ {n=1}
-                  $1=="background" && $2==0 && tolower($3) ~ /noreserve/ && tolower($5)=="requeue" {b=1}
-                  END {exit !(n && b)}' "$backup/slurm-qos" ||
+if ! qos_current "$backup/slurm-qos" ||
    ! awk -F'|' -v c="$cluster" -v a="$account" '$1==c && $2==a && $3=="" && ($4=="background,normal" || $4=="normal,background") && $5=="normal" {ok=1} END {exit !ok}' "$backup/slurm-assoc"; then
     sed -e "s/Cluster=lab-gpu-server/Cluster=$cluster/g" -e "s/name=lab Cluster/name=$account Cluster/" "$root/slurm/lab-policy.sacctmgr" >> "$commands"
 fi
@@ -304,7 +311,23 @@ if [[ -s "$commands" ]]; then
     if [[ -n "$existing_db" && ! -f "$backup/slurm-accounting.sql" ]]; then
         dump_accounting
     fi
-    sacctmgr -i < "$commands"
+    # A new database learns gres/gpu from slurmctld on its first registration.
+    # Create the cluster and QoS first, then set limits before starting slurmd.
+    sacctmgr -nP show tres format=Type,Name > "$backup/slurm-tres"
+    if grep -qxF 'gres|gpu' "$backup/slurm-tres"; then
+        sacctmgr -i < "$commands"
+    else
+        sed -n '/^add /p' "$commands" | sacctmgr -i
+        systemctl enable --now slurmctld
+        for attempt in {1..30}; do
+            if sacctmgr -nP show tres format=Type,Name | grep -Fx 'gres|gpu' >/dev/null; then break; fi
+            (( attempt < 30 )) || die "slurmctld が gres/gpu を登録していません。"
+            sleep 1
+        done
+        sed '/^add /d' "$commands" | sacctmgr -i
+    fi
+    read_qos > "$backup/slurm-qos-after"
+    qos_current "$backup/slurm-qos-after" || die "QoS の反映を確認できません。$backup/slurm-qos-after を確認してください。"
 fi
 systemctl enable --now slurmctld slurmd
 for attempt in {1..30}; do
