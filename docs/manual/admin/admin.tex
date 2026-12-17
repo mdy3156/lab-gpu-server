@@ -1,0 +1,209 @@
+% !LW recipe=lualatex
+\documentclass[a4paper,11pt]{ltjsarticle}
+\IfFileExists{manual.sty}{\usepackage{manual}}{\usepackage{../manual}}
+\title{研究室 GPU サーバー 管理者ガイド}
+\author{櫻井悠人}
+\date{\today}
+
+\tikzset{
+  lab/.style={x=1mm,y=1mm,font=\small},
+  box/.style={draw,align=center,minimum height=13mm,minimum width=41mm},
+  key/.style={box,fill=black!10}, dark/.style={box,fill=black!80,text=white},
+  edge/.style={-{Stealth},rounded corners}, tag/.style={fill=white,font=\footnotesize}
+}
+
+\begin{document}
+\maketitle
+
+\section{研究室の GPU サーバーの構成}
+研究室では、1 台のサーバー \texttt{apple} で計算とジョブ管理を行います。SSH から提出したジョブと JupyterHub のセッションを Slurm で管理します。JupyterLab は停止するまで GPU を確保し続けます。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[lab]
+\node[dark] (web) at (23,51) {ブラウザ\\HTTPS};
+\node[box] (hub) at (81,51) {JupyterHub\\BatchSpawner};
+\node[box] (dash) at (140,51) {Slurm-web\\監視・操作};
+\node[dark] (ssh) at (23,29) {SSH 端末\\Linux シェル};
+\node[key] (sl) at (81,29) {Slurm\\受付と資源の割当};
+\node[box] (local) at (23,7) {ユーザー領域\\ホーム・データ};
+\node[box] (compute) at (81,7) {計算ジョブ\\GPU・CPU・RAM};
+\node[box] (db) at (140,7) {会計・履歴\\SlurmDBD};
+\draw[edge] (web) -- (hub);
+\draw[edge] (web.north) -- ++(0,1.4) -| (dash.north);
+\draw[edge] (ssh) -- node[tag]{sbatch} (sl);
+\draw[edge] (hub) -- (sl);
+\draw[edge] (dash) |- (sl);
+\draw[edge] (sl) -- (compute);
+\draw[edge] (sl.south east) -| (db);
+\draw[edge] (compute) -- (local);
+\end{tikzpicture}
+\end{figure}
+
+\subsection{接続先と権限}
+大学 VPN から \texttt{165.242.96.40} に接続します。SSH は 22 番、Web は Nginx が 443 番で受け付けます。\nolinkurl{/} は JupyterHub、\nolinkurl{/status/} は研究室用に変更した Slurm-web です。Slurm-web では全員のジョブと履歴を閲覧できます。ジョブの停止は本人と管理者に限り、ストレージの表示は管理者も本人分だけです。
+
+どちらの Web サービスも Linux アカウントで認証し、\texttt{sudo} グループのメンバーを管理者とします。個別の sudoers 設定は参照しません。グループの変更後は再ログインしてください。両サービスは同じオリジンを共有するため、管理作業とノートブックの実行には別々のブラウザプロファイルを使います。
+
+\subsection{apple の計算資源}
+NVIDIA RTX 6000 Ada Generation 3 枚と物理 36 コアを共有し、GPU 1 枚につき CPU 12 コアとメインメモリ 32 GiB を割り当てます。パーティション名は \texttt{all}、既定の実行時間は無制限です。
+
+\clearpage
+\section{セットアップ方法}\label{admin:ops}
+\subsection{GitHub から取得して初期設定する}
+第\ref{admin:new}節で機器の条件と必要なソフトウェアを確認します。\nolinkurl{/opt/lab-server/} はセットアップが配置先として使うため、作業コピーは別の場所に置きます。
+
+\begin{lstlisting}[style=terminal]
+admin@newhost:~$ git clone https://github.com/mdy3156/lab-gpu-server.git
+admin@newhost:~$ cd lab-gpu-server
+\end{lstlisting}
+
+\texttt{README.md} の前提パッケージを用意し、各構成の依存関係を確認します。Hub を使わないときは \texttt{hub} の確認を省きます。Slurm-web の画面は研究室用に変更しているため、初回に専用のビルドが必要です。
+
+\begin{lstlisting}[style=terminal]
+admin@newhost:~/lab-gpu-server$ bash scripts/check-prerequisites.sh slurm
+admin@newhost:~/lab-gpu-server$ bash scripts/check-prerequisites.sh web
+admin@newhost:~/lab-gpu-server$ bash scripts/check-prerequisites.sh hub
+admin@newhost:~/lab-gpu-server$ sudo bash scripts/build-slurm-web-ui.sh
+\end{lstlisting}
+
+初回に接続先や TLS 証明書を指定する場合は、次のように設定ファイルを用意します。すでに存在する場合は編集だけ行います。
+
+\begin{lstlisting}[style=terminal]
+admin@newhost:~/lab-gpu-server$ sudo install -d /etc/lab-server
+admin@newhost:~/lab-gpu-server$ if ! sudo test -e /etc/lab-server/setup.conf; then
+    sudo install -m 600 config/setup.conf.example /etc/lab-server/setup.conf
+fi
+admin@newhost:~/lab-gpu-server$ sudoedit /etc/lab-server/setup.conf
+\end{lstlisting}
+
+\subsection{セットアップを実行する}
+新規構築で \texttt{MANAGE\_SLURM=auto} を使う場合は、既存の \nolinkurl{/etc/slurm/slurm.conf} がないことを確認します。作業コピーの TOML や GPU 枚数に関するコードを変更した場合は、\texttt{./setup.sh --local} を使います。画面に表示される接続先、設定差分、登録対象者を確認して続行します。
+
+\begin{lstlisting}[style=terminal]
+admin@newhost:~/lab-gpu-server$ ./setup.sh
+admin@newhost:~/lab-gpu-server$ bash scripts/check-slurm.sh
+\end{lstlisting}
+
+\subsection{利用開始前の確認}
+\texttt{sinfo} の出力でパーティションが \texttt{up}、GPU の登録枚数が実機と一致することを確認します。会計情報では、利用者に \texttt{normal} と \texttt{background} が割り当てられていることを確認します。
+
+\begin{lstlisting}[style=terminal]
+username@newhost:~$ bash /opt/lab-server/scripts/check-slurm-gpu-isolation.sh
+\end{lstlisting}
+
+Slurm に登録済みの一般利用者で、CPU のみのジョブから開ける GPU が 0 枚、GPU 1 枚のジョブからは 1 枚になることを確認します。Hub を使う場合は GPU 1 枚で JupyterLab を起動し、\nolinkurl{/status/} でそのジョブが表示されることを確認してから停止します。
+
+\clearpage
+\subsection{セットアップの仕組みと更新方法}
+次回からは作業コピーで \texttt{./setup.sh} を実行します。未変更の \texttt{main} を最新に更新し、\texttt{sudo} で設定を適用します。\texttt{--local} は Git の更新だけを省き、手元の版を本番に適用します。
+
+\texttt{Hub 更新}、\texttt{Slurm 構成変更}、\texttt{Web 管理} は、今回実行する処理が 1、見送る処理が 0 です。設定候補と退避したファイルは実行ごとに \nolinkurl{/var/backups/lab-server/} 以下に残ります。
+
+\begin{enumerate}
+\item \textbf{Slurm 構成変更}　機器情報と設定から \nolinkurl{/etc/slurm/} のファイルを生成し、会計アカウントと QoS を設定します。既存環境ではジョブの受付を一時停止します。待機中のジョブも含めてキューを空にしてから実行してください。
+\item \textbf{Hub 更新}　研究室のコードを \nolinkurl{/opt/lab-server/} に配置します。Hub の更新が必要な場合は、利用中の JupyterLab を終了してもらってから、Hub の停止、DB 更新、再起動へ進みます。起動後に HTTP 応答を確認します。
+\item \textbf{Web 管理}　Slurm REST API、Slurm-web、認証ポータルと Nginx の設定を反映し、HTTPS 経由で動作を確認します。
+\end{enumerate}
+
+最後に \texttt{sbm} と \texttt{runmail} を \nolinkurl{/usr/local/bin/} に登録し、標準設定では利用者の自動登録を有効にします。OS や各製品の更新、SSH や Postfix の設定、ストレージの容量制限は別作業です。
+
+\subsection{利用者の登録と管理者権限}\label{admin:users}
+例ではユーザー名を \texttt{student}、UID を \texttt{1501} とします。どちらも過去の利用者を含めて未使用であることを台帳で確認し、登録後も記録を残します。
+
+\begin{lstlisting}[style=terminal]
+admin@apple:~$ sudo adduser --uid 1501 student
+admin@apple:~$ sudo sacctmgr show assoc where user=student
+\end{lstlisting}
+
+\texttt{lab-slurm-users.path} が \nolinkurl{/etc/passwd} の変更を検知し、通常の UID 範囲で対話用シェルを持つ利用者を Slurm に追加します。初回と起動時も同期します。少し待って所属に \texttt{lab} が表示されることを確認します。管理者にする場合だけ次を実行します。
+
+\begin{lstlisting}[style=terminal]
+admin@apple:~$ sudo adduser student sudo
+\end{lstlisting}
+
+\subsection{卒業・離籍時のアカウント無効化}
+\textbf{卒業・離籍時はアカウントを残し、ログインを無効にします。} 過去のジョブやファイルを本人に結び付けられるよう、ユーザー名と UID は再利用しません。
+
+無効化しても実行中のジョブや既存のセッションは終了しません。事前にジョブの終了、JupyterLab の停止、ログアウトとデータの引き継ぎを確認します。管理者の場合は、先に \mbox{\texttt{sudo deluser student sudo}} で管理者グループから外します。
+
+\begin{lstlisting}[style=terminal]
+admin@apple:~$ sudo usermod -L -e 1 -s /usr/sbin/nologin student
+admin@apple:~$ sudo chage -l student
+admin@apple:~$ getent passwd student
+\end{lstlisting}
+
+アカウントの有効期限が過去の日付で、行末のシェルが \nolinkurl{/usr/sbin/nologin} であることを確認します。Slurm の自動登録対象から外れますが、既存の所属とホームは残ります。
+
+\clearpage
+\section{変更したい設定と編集先}\label{admin:settings}
+\subsection{接続先と更新範囲}
+\nolinkurl{/etc/lab-server/setup.conf} は初回に \nolinkurl{config/setup.conf.example} から作成され、以後は保持されます。値は引用符を付けずに 1 行ずつ書きます。
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+設定項目 & 用途 \\
+\midrule
+\texttt{LAB\_SERVER\_NAME} & ブラウザで使うホスト名または IP アドレス。\\
+\texttt{LAB\_SERVER\_TLS\_CERT} & 証明書の絶対パス。空欄なら既存の設定を引き継ぎます。\\
+\texttt{LAB\_SERVER\_TLS\_KEY} & 対応する秘密鍵の絶対パス。鍵本体は Git に置きません。\\
+\texttt{MANAGE\_SLURM} & 既定の \texttt{auto} は \nolinkurl{/etc/slurm/slurm.conf} がないか空の場合だけ構成します。\texttt{yes} は既存の設定も更新し、\texttt{no} は構成変更と利用者の自動登録を止めます。\\
+\texttt{MANAGE\_HUB}、\texttt{MANAGE\_WEB} & 既定は両方 \texttt{yes}。Hub を使わずに Slurm-web だけを公開する場合は \texttt{MANAGE\_HUB=no} とします。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{GPU ごとの配分と JupyterHub}
+初回は作業コピーの \nolinkurl{config/lab-server.toml} を使います。導入後は原則として \nolinkurl{/opt/lab-server/config/lab-server.toml} を編集します。作業コピーの変更だけでは、導入済みの TOML は置き換わりません。\texttt{LAB\_SERVER\_CONFIG} を指定した場合はそのファイルが優先されます。
+
+\begin{description}
+\item[\texttt{[slurm]}] \texttt{cpus\_per\_gpu} と \texttt{memory\_gib\_per\_gpu} は Slurm と Hub に共通の配分です。\texttt{reserved\_cores} と \texttt{reserved\_memory\_mib} は OS などに残す量です。\texttt{partition} と \texttt{account} が空なら、新規構築時はそれぞれ \texttt{gpu} と \texttt{lab} になります。
+\item[\texttt{[runtime]}] \texttt{user\_venv} は個人用の Python 環境（既定は \nolinkurl{~/.venvs/jupyter-default}）、\texttt{path\_entries} は JupyterLab 内で優先するコマンドの検索先です。
+\item[\texttt{[jupyterhub]}] \texttt{idle\_timeout\_seconds} はアイドル時の停止までの秒数です。既定の 0 で自動停止を無効にします。
+\end{description}
+
+\subsection{Slurm の配分と優先度を既存機に反映する}
+優先度の重みと割り込みは \nolinkurl{slurm/slurm.conf.template}、QoS ごとの優先度と GPU 上限は \nolinkurl{slurm/lab-policy.sacctmgr} で定めます。配分やポリシーを変えたときは、既存のパーティション名（apple では \texttt{all}）を TOML の \texttt{partition} に指定します。保守時に \texttt{MANAGE\_SLURM=yes} で差分を確認して適用します。その後、 \texttt{auto} に戻します。
+
+\texttt{normal} を \texttt{background} より優先します。\texttt{background} で同時に使える GPU は 1 人につき合計 1 枚です。実行中のジョブへの割り込みはありません。
+
+\clearpage
+\section{機器の要件と GPU 枚数に応じた変更}\label{admin:new}
+\subsection{事前に用意するもの}
+標準構成は Ubuntu 26.04（amd64）の単一サーバーです。SSH と大学 VPN からの HTTPS 接続を事前に準備し、443 番への接続元を学内の運用方針に合わせて制限します。
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+対象 & 必要なものと検証済みの版 \\
+\midrule
+OS・GPU & systemd、cgroup v2、Git、sudo、NVIDIA ドライバ。MIG を使わずに物理 GPU を割り当てます。\\
+Slurm & SchedMD 26.11.0 の \texttt{slurm-smd} 系 6 パッケージ、MUNGE、MariaDB、\texttt{bsd-mailx}。メール配送には Postfix を使います。\\
+Slurm-web & Rackslab \texttt{8.0.0-1.ubuntu2604}、Nginx、Gunicorn、sysstat。研究室用 UI のビルドに Node.js、npm、patch が必要です。\\
+JupyterHub & \nolinkurl{/opt/lab-server/venv} に \nolinkurl{requirements.txt} の依存関係を用意します。apple では Python 3.14、Hub 6.2.0、Lab 4.6.7、BatchSpawner 1.3.0、外部の configurable-http-proxy 5.2.0 を使用しています。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{GPU が 3 枚以外の機器で使う場合}
+\textbf{現在のコードは apple の GPU 3 枚構成に合わせています。} GPU のデバイス番号は \texttt{nvidia-smi}、CPU 構成とメモリは \texttt{slurmd -C} から読み取ります。\texttt{gres\_type} を指定するときは全 GPU の型番に共通する文字列を使います。
+
+\textbf{枚数が異なる場合は、セットアップ前に次の 3 か所を変更してください。}
+\begin{enumerate}
+\item \nolinkurl{scripts/generate-slurm-config-single-node.py} の枚数検査、最大配分の計算、\texttt{Gres} に出力する枚数をそろえます。
+\item \nolinkurl{scripts/setup-slurm.sh} で起動後に確認する \texttt{gres/gpu=3} を実機に合わせます。
+\item \nolinkurl{config/jupyterhub_config.py} の \texttt{profile\_sizes} を変更します。たとえば 2 枚なら \texttt{(1, 2)} を選択肢にします。
+\end{enumerate}
+
+\subsection{CPU とメモリの配分を変える場合}
+3 枚で CPU やメモリの容量だけが異なる場合は、第\ref{admin:settings}節の TOML で調整できます。たとえば、物理 24 コア、Slurm が認識するメモリ 96 GiB の機器で、OS 用に 3 コアと 8 GiB を残すなら、GPU 1 枚に 7 コアと 24 GiB を割り当てられます。
+
+\begin{lstlisting}
+[slurm]
+cpus_per_gpu = 7
+memory_gib_per_gpu = 24
+reserved_cores = 3
+reserved_memory_mib = 8192
+\end{lstlisting}
+\end{document}

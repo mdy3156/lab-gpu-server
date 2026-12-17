@@ -1,0 +1,32 @@
+name: Build GPU server manuals
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['docs/manual/**', '.github/workflows/manual.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  manuals:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Japanese LuaLaTeX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends latexmk texlive-luatex \
+            texlive-lang-japanese texlive-latex-extra texlive-pictures tex-gyre \
+            texlive-fonts-recommended texlive-fonts-extra
+      - working-directory: docs/manual
+        run: |
+          latexmk -lualatex -interaction=nonstopmode -halt-on-error -outdir=build user/user.tex admin/admin.tex
+          python3 -m zipfile -c build/user-guide.zip build/user.pdf user/project
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-gpu-server-manuals
+          path: |
+            docs/manual/build/*.pdf
+            docs/manual/build/user-guide.zip
+          if-no-files-found: error

@@ -1,6 +1,7 @@
 venv/
 /logs/
 /state/
+**/build/
 *.log
 slurm-*.out
 *.sqlite
@@ -10,3 +11,19 @@ config/*.local.toml
 __pycache__/
 *.pyc
 jupyterhub_cookie_secret
+
+# LuaLaTeX output when compiled from the repository root
+/user.aux
+/user.fdb_latexmk
+/user.fls
+/user.pdf
+/user.toc
+/user.synctex.gz
+/user.out
+/admin.aux
+/admin.fdb_latexmk
+/admin.fls
+/admin.pdf
+/admin.toc
+/admin.synctex.gz
+/admin.out

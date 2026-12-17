@@ -1,0 +1,529 @@
+%!LW recipe=lualatex
+\documentclass[a4paper,11pt]{ltjsarticle}
+\IfFileExists{manual.sty}{\usepackage{manual}}{\usepackage{../manual}}
+\title{研究室 GPU サーバー 利用ガイド}
+\author{櫻井悠人}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\clearpage
+
+\graphicspath{{user/}}
+\section{はじめに}
+研究室の GPU サーバー \texttt{apple} では、手元のパソコン（以下、ローカル）で用意したプログラムを実行できます。利用には大学 VPN への接続と、サーバーの Linux アカウントが必要です。
+
+初めて利用する方は、まず図~\ref{user:flow} で実験の流れを確認してください。第\ref{example}節には、プロジェクトを送ってから結果を受け取るまでのコマンドをまとめています。
+
+\section{Slurm とは}
+Slurm は、研究室のサーバーを複数人で使うために、計算の順番を決め、必要な GPU や CPU、メモリを割り当てるソフトウェアです。Slurm に依頼する計算の単位を「ジョブ」と呼びます。
+
+たとえば、GPU がすべて使用中でも、ジョブを提出できます。必要な資源がそろい、順番が来たら Slurm がプログラムを起動します。終了すると、次の人が GPU を使えるようになります。
+
+Slurm が依頼を受け付けると、受付番号（\textbf{ジョブ ID}）が発行されます。この番号で、後から待機中か、計算中か、終了したかを調べられます。
+
+\section{研究室のサーバーで実験する流れ}\label{flow}
+ローカルからファイルを送り、サーバーにログインして Slurm にジョブを提出します。プログラムが保存した結果は、計算の終了後にローカルから取得します。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  stage number/.style={circle,draw,minimum size=8mm,font=\bfseries},
+  title/.style={anchor=west,font=\bfseries},
+  detail/.style={anchor=west,font=\small},
+  place/.style={anchor=east,font=\small}]
+  \node[stage number] (send) at (0,0) {1};
+  \node[stage number] (submit) at (0,-2.5) {2};
+  \node[stage number] (get) at (0,-5) {3};
+  \draw[-Stealth] (send) -- (submit);
+  \draw[-Stealth] (submit) -- (get);
+
+  \node[place] at (-.8,0) {ローカル};
+  \node[title] at (.8,.34) {ファイルの転送};
+  \node[detail] at (.8,-.34) {プログラムと入力データをサーバーに送る。};
+
+  \node[place] at (-.8,-2.5) {サーバー};
+  \node[title] at (.8,-2.16) {ジョブの提出から終了まで};
+  \node[detail] at (.8,-2.84) {Slurm が資源を割り当て、プログラムが計算して結果を保存する。};
+
+  \node[place] at (-.8,-5) {ローカル};
+  \node[title] at (.8,-4.66) {結果のダウンロード};
+  \node[detail] at (.8,-5.34) {必要なファイルやフォルダをローカルに取り込む。};
+\end{tikzpicture}
+\caption{実験の流れと各手順の実行場所}\label{user:flow}
+\end{figure}
+
+ジョブが待機中か実行中かは、ローカルのブラウザから Slurm-web で確認できます。終了メールを希望する場合は、ジョブを提出するときに通知を指定します。
+
+\clearpage
+\section{サーバーへ接続}\label{login}
+SSH は、ローカルからサーバーにログインしてコマンドを実行する仕組みです。通信は暗号化されます。
+
+\subsection{ローカルから接続する}
+大学 VPN に接続し、ローカルで端末を開きます。Windows では PowerShell、macOS と Linux（WSL を含む）ではターミナルを使います。
+
+以下の例では、\texttt{username} を自分の Linux ユーザー名に置き換えてください。行頭の \texttt{username@local} はローカル、\texttt{username@apple} はサーバーを表します。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ ssh username@165.242.96.40
+\end{lstlisting}
+
+パスワードを求められたら、サーバーの Linux アカウントのパスワードを入力して Enter を押します。入力中は画面に文字が表示されません。また、パスワード認証では、ログインやファイル転送のたびにパスワードの入力を求められます。何度も転送する場合は\hyperref[user:keys]{公開鍵認証}（\ref{user:keys}）をお勧めします。登録は任意です。
+
+\subsection{ローカルに戻る}
+\begin{lstlisting}[style=terminal]
+username@apple:~$ exit
+\end{lstlisting}
+
+\clearpage
+\section{ファイルとフォルダの転送}\label{transfer}
+ファイルの転送には \texttt{scp} を使います。ローカルの端末で、転送元、転送先の順に指定します。サーバー側のパスには \texttt{username@165.242.96.40:} を付けます。
+
+\begin{lstlisting}
+scp 転送元 転送先
+\end{lstlisting}
+
+\subsection{ファイルとフォルダを送る・受け取る}
+コロンの後を空にするとサーバーのホームを指します。転送先の \texttt{.} はローカルで現在開いているフォルダです。フォルダごと転送する場合は \texttt{-r} を付けます。
+
+\medskip\noindent\textbf{ファイルを送る}
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp input.txt username@165.242.96.40:
+\end{lstlisting}
+
+\medskip\noindent\textbf{ファイルを受け取る}
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp username@165.242.96.40:output.txt .
+\end{lstlisting}
+
+\medskip\noindent\textbf{フォルダごと送る}
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp -r project username@165.242.96.40:
+\end{lstlisting}
+
+\medskip\noindent\textbf{結果のフォルダをダウンロードする}
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp -r username@165.242.96.40:project/result .
+\end{lstlisting}
+
+同名のファイルは上書きされます。以前の結果を残す場合は、別のフォルダに保存してください。
+
+\hyperref[user:keys]{付録の公開鍵認証と接続先の設定}を済ませると、転送のたびにログインパスワードを入力する手間が省けます。接続先も短く書けます。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp -r apple:project/result .
+\end{lstlisting}
+
+\clearpage
+
+\section{Slurm にジョブを提出する}\label{submit}
+プログラムは基本的に \texttt{sbatch} コマンドでジョブとして提出します。apple では、GPU を指定すると、既定で \textbf{GPU 1 枚あたり CPU 12 コアとメインメモリ 32 GiB} が割り当てられます。
+
+GPU の枚数は \texttt{-G} の後に書きます。たとえば \texttt{-G2} は \texttt{--gpus=2} の略で、GPU 2 枚、CPU 24 コア、メインメモリ 64 GiB を確保します。実行時間は通常無制限なので、上限の指定は不要です。
+
+\subsection{よく使う \texttt{sbatch} のオプション}
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+指定例 & 意味 \\
+\midrule
+\texttt{-G1}、\texttt{-G2}、\texttt{-G3} & 使用する GPU の枚数を指定します。\\
+\texttt{--cpus-per-task=4} & CPU 数を 1 タスクあたり 4 コアに変更します。\\
+\texttt{--mem=64G} & ジョブ全体のメインメモリを 64 GiB に変更します。GPU のメモリ（VRAM）とは別です。\\
+\texttt{--qos=background} & 急がない実験を低い優先度で提出します。省略すると \texttt{normal} になります。\\
+\texttt{--time=2-00:00:00} & 実行時間の上限を 2 日にします。\\
+\texttt{--wrap="uv run example.py"} & 実行するコマンドを引用符で囲んで指定します。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{プログラムを提出する}
+\nolinkurl{~/project} にある \texttt{example.py} を GPU 1 枚で実行する例です。\texttt{uv run example.py} は Python プログラムを起動するコマンドです。実行環境の準備は第\ref{uv}節を参照してください。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ cd ~/project
+username@apple:~/project$ sbatch -G1 --wrap="uv run example.py"
+Submitted batch job 1234
+\end{lstlisting}
+
+この例のジョブ ID は \texttt{1234} です。複数のジョブを提出するときは、実験ごとに ID を控えておくと、後でログや結果を照合できます。
+
+\subsection{QoS の選び方とジョブの優先度（Priority）}
+QoS は、ジョブの優先度や利用できる資源の上限を決める区分です。普段の実験は既定の \texttt{normal} のまま提出します。自動で繰り返す実験など、開始を急がないときは \texttt{background} を指定できます。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ sbatch -G1 --qos=background --wrap="uv run example.py"
+\end{lstlisting}
+
+\texttt{background} で同時に使える GPU は\textbf{1 人あたり合計 1 枚}です。たとえば、GPU 1 枚を使うジョブを 3 件提出すると、1 件ずつ実行されます。残りは GPU に空きがあっても \texttt{PENDING} のまま待ちます。自分の \texttt{normal} のジョブや他の人のジョブは、この上限に含みません。
+
+Priority は、Slurm が待機中のジョブをどの順に実行するか判断するための値です。値が大きいほど優先されます。apple では \texttt{normal} を \texttt{background} より優先し、同じ QoS では、長く待っているジョブや、最近の資源使用量が少ない人のジョブが有利になります。
+
+必要な GPU がそろうまで、優先度の高いジョブでも待つことがあります。後から \texttt{normal} のジョブが届いても、実行中の \texttt{background} のジョブは中断されません。
+
+\clearpage
+\subsection{実行時間に上限を設ける場合}
+たとえば、2 日で打ち切りたい場合は \texttt{--wrap} の前に \texttt{--time=2-00:00:00} を追加します。順番待ちの時間は含みません。上限に達すると計算は打ち切られ、未保存の結果は失われます。
+
+\subsection{Slurm-web で進み具合を確認する}
+ブラウザで \href{https://165.242.96.40/status/}{Slurm-web} を開き、左側の Jobs で自分のユーザー名を探します。複数あるときはジョブ ID で見分けます。一覧に見当たらない場合は Past Jobs で終了したジョブを確認します。画面の見方は第\ref{dashboard}節を参照してください。
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+状態 & 確認すること \\
+\midrule
+\texttt{PENDING} & 順番待ちです。ジョブの詳細で待機理由を確認できます。\\
+\texttt{RUNNING} & 実行中です。経過時間や割り当てられた資源を確認できます。\\
+\texttt{COMPLETED} & 正常終了です。保存された結果を確認します。\\
+\texttt{TIMEOUT} & 実行時間の上限に達しました。\\
+\texttt{OUT\_OF\_MEMORY} & 要求したメインメモリの量を確認します。\\
+\texttt{FAILED} & 出力ファイルの末尾からエラーの原因を調べます。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{プログラムの出力を見る}\label{output}
+学習が何エポック目まで進んだか、評価値がどう変化したかなど、プログラムが出力した内容を読むときは、Slurm-web でジョブ ID を確認します。
+
+出力先を指定しなければ、実行開始時に作業フォルダ内に \texttt{slurm-〈ジョブ ID〉.out} が作られます。先ほどの例でジョブ ID が \texttt{1234} なら、SSH でログインして次のコマンドで最後の 20 行を確認できます。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ tail -n 20 ~/project/slurm-1234.out
+\end{lstlisting}
+
+\texttt{--output} や \texttt{--error} を指定した場合は、そのファイルを開きます。
+
+\clearpage
+\section{終了メールを受け取る}\label{mail}
+メールの転送先を一度登録しておくと、計算ごとに通知を受け取るかどうかを選べます。
+
+\subsection{転送先を登録する}
+SSH で apple にログインし、自分のホームの \texttt{.forward} を好きなテキストエディターで開きます。nano を使う場合は次のようにします。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ nano ~/.forward
+\end{lstlisting}
+
+新しく作る場合は、自分のメールアドレスを 1 行で書きます。次は記入例です。すでに設定がある場合は、内容を確認してから編集してください。
+
+\begin{lstlisting}
+username@example.edu
+\end{lstlisting}
+
+nano では Ctrl+O、Enter で保存し、Ctrl+X で閉じます。この転送先は自分の Linux アカウント宛てのほかのメールにも適用されます。
+
+\subsection{テストメールを送る}
+\begin{lstlisting}[style=terminal]
+username@apple:~$ chmod 600 ~/.forward
+username@apple:~$ runmail sleep 5
+\end{lstlisting}
+
+5 秒後にコマンドが終わると \texttt{runmail} がメールを送ります。配送には少し時間がかかる場合があります。届かないときは、迷惑メールフォルダーと転送先の綴りを確認してください。
+
+\subsection{ジョブの終了を知らせるには}
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.31\linewidth}X@{}}
+\toprule
+ジョブ終了時 & \texttt{sbatch} の代わりに \texttt{sbm} で提出します。ジョブが終了すると Slurm がメールを送ります。\\
+端末のコマンド終了時 & \texttt{runmail} をコマンドの前に付けます。メールには終了コードと経過時間が含まれます。計算の出力は端末に残ります。\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+第\ref{submit}節の例で終了メールを受け取る場合は、次のように提出します。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ sbm -G1 --wrap="uv run example.py"
+\end{lstlisting}
+
+\texttt{runmail sbatch} は提出した時点で通知します。すでに提出した実験を二重に登録しないよう、通知の有無は提出前に選んでください。
+
+\clearpage
+
+\section{Slurm-web で空きとジョブを確認する}\label{dashboard}
+大学 VPN に接続し、ブラウザで \href{https://165.242.96.40/status/}{\nolinkurl{https://165.242.96.40/status/}} を開きます。Linux のユーザー名とパスワードでログインすると、計算中でもローカルから状況を確認できます。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=.92\linewidth]{screenshots/slurm-web-dashboard.png}
+\caption{ダッシュボード（検証環境の画面例）}\label{user:fig:dashboard}
+\end{figure}
+
+\subsection{次の実験に使える GPU は何枚か}
+画面上部の「Slurm の空きリソース」を見ます。図 \ref{user:fig:dashboard} では GPU が 1 枚、CPU が 12 コア、メモリが 100 GiB 空いています。GPU が空いていても、必要な CPU やメモリが足りなければ、ジョブは待機します。
+
+\subsection{計算中の GPU はどれくらい動いているか}
+中央の「GPU 使用状況」には、GPU ごとの使用率と VRAM の使用量が並びます。図 \ref{user:fig:dashboard} の GPU 0 は使用率が 94\% で、48 GiB のうち 26.3 GiB を使用しています。データの読み込み中など、使用率が一時的にゼロでもジョブがその GPU を確保していることがあります。
+
+\subsection{サーバーに置いたファイルの使用量はどれくらいか}
+右下の「自分のストレージ」には、自分のファイルの使用量が表示されます。更新間隔はストレージが約 5 分、GPU、CPU、メモリが約 1 分です。
+
+\clearpage
+\subsection{ジョブを探す・停止する}
+左側の Jobs には全員のジョブが並びます。所有者が自分の行を探し、提出時刻やジョブ ID でどの実験かを確認してください。
+
+実行中の一覧に見当たらないときは Past Jobs で過去 7 日分の履歴を確認します。ジョブの詳細はほかの利用者にも見えるため、秘密情報を含めないでください。
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=.92\linewidth]{screenshots/slurm-web-cancel.png}
+\caption{ジョブの停止確認（検証環境の画面例）}\label{user:fig:cancel}
+\end{figure}
+
+\subsection{実験を途中で止める}
+\begin{enumerate}
+\item Jobs で対象の行の「停止」を押します。図 \ref{user:fig:cancel} は管理者がジョブ ID 6 の停止を確認している例です。
+\item ジョブ ID、所有者、状態を照合します。停止すると保存前の計算結果は失われます。続行したい場合は「閉じる」を押します。
+\item 停止してよければ、自分の Linux パスワードを入力して「停止する」を押します。一覧を更新し、対象のジョブが終了したことを確認します。
+\end{enumerate}
+
+一般利用者が停止できるのは自分のジョブだけです。管理者は全員のジョブを停止できます。SSH から停止する場合は、ジョブ ID を確かめて \texttt{scancel 1234} のように指定します。
+
+\clearpage
+\section{Python の動作環境}\label{uv}
+\texttt{uv} は Python とライブラリを管理するツールです。apple にはすでに入っています。実験ごとにフォルダを分けて仮想環境を作ると、ある実験のためにライブラリを更新しても、ほかの実験には影響しません。
+
+\subsection{仮想環境を作る}
+SSH でログインし、プログラムを置いたフォルダで一度だけ \texttt{uv venv} を実行します。Python のバージョンに指定がなければ、これで準備は完了です。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ cd ~/project
+username@apple:~/project$ uv venv
+\end{lstlisting}
+
+仮想環境は \texttt{project} の中の \texttt{.venv} に保存されます。次回からは同じフォルダで \texttt{uv run} を使うと、この環境で実行できます。
+
+\subsection{ライブラリを入れる}
+\texttt{uv pip install} の後に、必要なライブラリの名前を並べます。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ uv pip install numpy matplotlib
+\end{lstlisting}
+
+必要なライブラリが \texttt{requirements.txt} にまとまっている場合は、一括で入れられます。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ uv pip install -r requirements.txt
+\end{lstlisting}
+
+すでに \texttt{pyproject.toml} と \texttt{uv.lock} がある場合は、\texttt{uv sync --locked} でプロジェクトに記録された環境を再現できます。
+
+\subsection{プログラムを実行する}
+\texttt{uv run} の後にファイル名を書きます。\texttt{example.py} を GPU で実行するには、このコマンドを \texttt{sbatch} の \texttt{--wrap} に渡します。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ sbatch -G1 --wrap="uv run example.py"
+\end{lstlisting}
+
+\subsection{Python のバージョンを指定する場合}
+バージョンが決まっている場合は、最初の \texttt{uv venv} の代わりに、\texttt{-p} を付けて環境を作ります。次の例では \texttt{3.12} を必要なバージョン番号に置き換えてください。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ uv venv -p 3.12
+username@apple:~/project$ uv run python --version
+\end{lstlisting}
+
+\texttt{uv venv} は利用できる Python を自動で選びます。OS 標準の Python を使いたい場合は \texttt{uv venv -p /usr/bin/python3} と指定します。
+
+\clearpage
+\subsection{ノートブック（.ipynb）を一括実行する}\label{notebook}
+\texttt{Papermill} を使うと、ブラウザを開かずにノートブックのセルを上から順に実行できます。計算結果やグラフは別のノートブックに保存されます。
+
+\subsubsection{初回の準備}
+\texttt{analysis.ipynb} を置いたフォルダで、前のページの仮想環境に Papermill と Python の実行に必要な \texttt{ipykernel} を入れます。結果の保存先も作っておきます。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ cd ~/project
+username@apple:~/project$ uv pip install papermill ipykernel
+username@apple:~/project$ mkdir -p result
+\end{lstlisting}
+
+\subsubsection{ジョブを提出する}
+\texttt{papermill} に入力ファイル、出力ファイルの順に指定します。\texttt{-k python3} は Python 用のカーネルで実行する指定です。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~/project$ sbatch -G1 \
+    --wrap='uv run papermill -k python3 analysis.ipynb result/$SLURM_JOB_ID.ipynb'
+Submitted batch job 1234
+\end{lstlisting}
+
+出力ファイル名にジョブ ID を使うと、同じノートブックを何度実行しても結果を分けて保存できます。\texttt{\$SLURM\_JOB\_ID} がジョブの開始時に置き換わるように、\texttt{--wrap} の中身はシングルクォートで囲みます。
+
+\subsubsection{結果を開く}
+上の例では、次の 2 ファイルが残ります。
+
+\begin{itemize}
+\item \texttt{analysis.ipynb}　元のノートブック
+\item \nolinkurl{result/1234.ipynb}　各セルの出力を保存したノートブック
+\end{itemize}
+
+Slurm-web で正常終了を確認し、第\ref{transfer}節の手順で \texttt{result} をダウンロードして \texttt{1234.ipynb} を開きます。セルでエラーが起きると、そこで実行が止まります。第\ref{output}節の手順で \texttt{slurm-1234.out} を確認してください。
+
+\clearpage
+\section{JupyterHub}\label{hub}
+Google Colab のように、ブラウザでプログラムを少しずつ実行し、すぐ下に結果を表示できます。計算に使うのは研究室の apple です。ノートブック全体を一度に実行する場合は、第\ref{notebook}節の方法を使えます。
+
+\subsection{JupyterHub と JupyterLab}
+JupyterHub は、ログインした人のために個人用の作業環境を起動するサービスです。起動後にブラウザに表示される作業画面が JupyterLab です。
+
+JupyterLab の「ノートブック」には、文章と Python コードを一緒に保存できます。コードを書くひとつの枠を「セル」と呼びます。セルを選んで Shift+Enter を押すと、その部分だけを実行して結果を確認できます。
+
+\subsection{Slurm での扱い}
+JupyterHub から作業環境を起動すると、Slurm に \texttt{jupyterhub-singleuser} というジョブが 1 件提出されます。GPU × 1 を選ぶと、ジョブの開始から終了まで GPU 1 枚、CPU 12 コア、メモリ 32 GiB を確保します。JupyterLab で開くノートブックと端末は、この割り当てを共有します。
+
+\textbf{すべてのセルの計算が終わっても、GPU は空きません。} ジョブとして動いているのは JupyterLab の作業環境全体です。GPU 使用率が 0\% でも、ほかの人のジョブはその GPU を使えません。
+
+\subsection{ノートブックを開く}
+\begin{enumerate}
+\item 大学 VPN に接続し、\href{https://165.242.96.40/}{\nolinkurl{https://165.242.96.40/}} を開きます。Linux のユーザー名とパスワードでログインします。
+\item GPU × 1 を選んで起動します。空きがないときは順番を待ちます。
+\item JupyterLab の Launcher で Notebook の「Python 3 (user venv)」を選びます。最初のセルに次の 2 行を入力して Shift+Enter を押します。
+\end{enumerate}
+
+\begin{lstlisting}[language=Python]
+values = [1, 2, 3]
+print(sum(values))
+\end{lstlisting}
+
+セルの下に 6 と表示されます。ノートをホームに保存すると、SSH でログインしたときにも同じファイルを開けます。
+
+\subsection{作業を終えるとき}
+apple では、しばらく操作しなくても作業環境は自動停止しません。ブラウザのタブを閉じてもジョブは続きます。
+
+作業環境を停止すると、端末で実行中のプログラムも終了します。結果を保存してから、\textbf{File → Hub Control Panel → Stop My Server} を選びます。Slurm-web の Jobs で自分の Jupyter サーバーのジョブが終了したことを確認してください。
+
+\clearpage
+\section{参考例　プロジェクトの転送から結果の取得まで}\label{example}
+\subsection{ディレクトリ構成}
+ローカルに \texttt{project} フォルダがあり、\texttt{example.py} を実行すると、\nolinkurl{project/result/} に実験結果が保存されるとします。
+
+\begin{lstlisting}
+project/
+|-- example.py
+\-- result/
+\end{lstlisting}
+
+終了メールの転送先は第\ref{mail}節で登録済みとします。
+
+\subsection{ローカルからプロジェクトを送る}
+\texttt{project} の親フォルダで次のコマンドを実行します。転送先はサーバーの \nolinkurl{~/project/} です。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp -r project username@165.242.96.40:
+username@local:~$ ssh username@165.242.96.40
+\end{lstlisting}
+
+\subsection{サーバーでジョブを提出する}
+初回は \texttt{project} に仮想環境を作ります。必要なライブラリがあれば第\ref{uv}節の手順で導入します。出力先の \texttt{result} を用意し、終了メールを受け取るために \texttt{sbm} で提出します。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ cd project
+username@apple:~/project$ uv venv
+username@apple:~/project$ mkdir -p result
+username@apple:~/project$ sbm -G1 \
+    --output=result/slurm-%j.out --wrap="uv run example.py"
+username@apple:~/project$ exit
+\end{lstlisting}
+
+Slurm-web の Jobs で、提出時に表示されたジョブ ID を探します。\texttt{example.py} が保存する実験結果に加え、\texttt{--output} で指定したログも \texttt{result} に残ります。
+
+\subsection{ローカルに結果を取り込む}
+終了メールが届いたら、Slurm-web の Past Jobs で正常終了を確認します。最初に転送したときと同じ親フォルダから、サーバーの \texttt{result} だけをダウンロードします。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ scp -r username@165.242.96.40:project/result ./project/
+\end{lstlisting}
+
+ローカルの \nolinkurl{project/result/} に結果がそろいます。以前の結果がある場合は、転送前に保存先を変更して上書きを避けてください。
+
+\clearpage
+\appendix
+\section{SSH の公開鍵認証（任意）}\label{user:keys}
+パスワードだけで、本文の操作はすべて行えます。ファイルを何度も転送するなど、接続する機会が多い場合は、公開鍵を登録しておくと便利です。
+
+\subsection{パスワードでログインする}
+大学 VPN に接続してから、ローカルで次のコマンドを実行します。最初に接続するときは第\ref{login}節の手順で接続先を確認します。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ ssh username@165.242.96.40
+\end{lstlisting}
+
+この端末はログインしたまま残し、ローカルでもう一つ端末を開きます。
+
+\subsection{ローカルで自分の鍵を作る}
+公開鍵と秘密鍵は一組です。ローカルの SSH クライアントが秘密鍵で署名し、apple が登録済みの公開鍵でその署名を確かめます。秘密鍵をネットワーク越しに送る必要はありません。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ ssh-keygen -t ed25519 -f "$HOME/.ssh/id_apple"
+\end{lstlisting}
+
+鍵を保護するパスフレーズを 2 回入力します。すでに同名の鍵がある場合は上書きせず、使用する鍵を確認してください。
+
+\subsection{公開鍵の 1 行をコピーする}
+macOS と Linux（WSL を含む）では次のコマンドを使います。Windows の PowerShell では \texttt{cat} の代わりに \texttt{Get-Content} を使えます。
+
+\begin{lstlisting}[style=terminal]
+username@local:~$ cat "$HOME/.ssh/id_apple.pub"
+\end{lstlisting}
+
+\texttt{ssh-ed25519} で始まる行を末尾までコピーします。\textbf{コピーするのは末尾が \texttt{.pub} のファイルだけです。}秘密鍵 \texttt{id\_apple} はローカルに保管してください。
+
+\clearpage
+\subsection{公開鍵を登録して接続を確かめる}
+パスワードでログインした最初の端末に戻ります。コマンドの左側に \texttt{@apple} と表示されていることを確認してください。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ mkdir -p ~/.ssh
+username@apple:~$ chmod 700 ~/.ssh
+username@apple:~$ nano ~/.ssh/authorized_keys
+\end{lstlisting}
+
+既存の行は残して、末尾の新しい行に公開鍵を貼り付けます。長い行が画面上で折り返されても、途中に改行は入れません。nano では Ctrl+O、Enter で保存し、Ctrl+X で閉じます。続けて次を実行します。
+
+\begin{lstlisting}[style=terminal]
+username@apple:~$ chmod 600 ~/.ssh/authorized_keys
+\end{lstlisting}
+
+\subsection{ローカルで接続先を保存する}
+ローカルのテキストエディターで \nolinkurl{~/.ssh/config} を開きます。Windows ではユーザーフォルダーの \texttt{.ssh} にある \texttt{config} です。なければ拡張子なしで作り、次の内容を追加します。\texttt{User} の行は自分のログイン名に直してください。
+
+\begin{lstlisting}
+Host apple
+    HostName 165.242.96.40
+    User username
+    Port 22
+    IdentityFile ~/.ssh/id_apple
+    IdentitiesOnly yes
+\end{lstlisting}
+
+\subsection{別の端末で公開鍵認証を試す}
+\begin{lstlisting}[style=terminal]
+username@local:~$ ssh -o PreferredAuthentications=publickey apple
+username@apple:~$ hostname
+apple
+username@apple:~$ exit
+\end{lstlisting}
+
+鍵のパスフレーズを求められたら、ローカルで鍵を作ったときに決めたものを入力します。接続できたら最初の端末も \texttt{exit} で閉じて構いません。次回からは \texttt{ssh apple} で接続できます。本文の転送例でも \texttt{username@165.242.96.40:} を \texttt{apple:} に置き換えられます。失敗した場合は、最初の端末で公開鍵が 1 行になっているか確認します。
+
+
+\clearpage
+\section{ソフトウェアのバージョン}
+2026 年 12 月に apple で確認した構成です。実験を再現するには、プロジェクトごとの Python の版とライブラリの記録も保存してください。
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{.31\linewidth}X@{}}
+\toprule
+OS & Ubuntu 26.04.1 LTS、Linux 7.0.0-48-generic\\
+GPU & NVIDIA ドライバー 595.112.07\\
+ジョブ管理 & Slurm 26.11.0、Slurm-web 8.0.0\\
+標準の Python & 3.14.4、uv 0.13.16\\
+ブラウザの作業環境 & JupyterHub 6.2.0、JupyterLab 4.6.7\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}

@@ -4,6 +4,8 @@
 
 ## ドキュメント
 
+- [利用ガイド（PDF）](docs/manual/user/user.pdf)（[TeX 原稿](docs/manual/user/user.tex)）
+- [管理者ガイド（PDF）](docs/manual/admin/admin.pdf)（[TeX 原稿](docs/manual/admin/admin.tex)）。構成の概要、セットアップの動作、設定の変更、新規構築を収録。
 - [docs/storage.md](docs/storage.md)（ホーム 80 GiB・`~/data` 1 TiB の設定と新規ユーザーの自動登録）
 - [docs/usage.md](docs/usage.md)（学生向け利用手順）
 - [docs/slurm-single-node.md](docs/slurm-single-node.md)（管理者向け Slurm 単体構築・導入手順）

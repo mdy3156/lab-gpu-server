@@ -1,0 +1,28 @@
+\ProvidesPackage{manual}
+\RequirePackage[margin=22mm]{geometry}
+\RequirePackage{luatexja-fontspec,graphicx,booktabs,tabularx,tikz,listings}
+\usetikzlibrary{arrows.meta,calc}
+\RequirePackage[hyphens,obeyspaces]{url}
+\RequirePackage[hidelinks,bookmarksnumbered]{hyperref}
+
+% 目次には節までを載せる。
+\setcounter{tocdepth}{1}
+
+% プログラムと端末の入出力
+\setmonofont[BoldFont=Inconsolatazi4-Bold.otf]{Inconsolatazi4-Regular.otf}
+\lstset{
+  basicstyle=\small\ttfamily, columns=fullflexible, keepspaces=true,
+  upquote=true, showstringspaces=false, breaklines=true,
+  backgroundcolor=\color{black!4}, frame=leftline, rulecolor=\color{black!30},
+  framesep=4pt, xleftmargin=6pt, xrightmargin=4pt,
+  keywordstyle=\bfseries\color{blue!55!black},
+  stringstyle=\color{green!35!black}, commentstyle=\color{black!60}
+}
+\lstdefinestyle{terminal}{
+  language=bash,
+  morekeywords={ssh,scp,ssh-keygen,uv,sbatch,sbm,sacct,squeue,runmail,nano,
+                hostname,whoami,pwd,tail,chmod,mkdir,cat,ls,du,df,head,sort,
+                sudo,systemctl,journalctl,sinfo,scontrol,sacctmgr,sstat,sshare,
+                bash,python3,curl,findmnt,mailq,postconf,sha256sum,grep,tar,
+                id,who,free,ps,uptime,uname,which,env}
+}
